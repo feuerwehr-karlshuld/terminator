@@ -98,6 +98,21 @@ podman run -d --name terminator \
   ghcr.io/feuerwehr-karlshuld/terminator:latest
 ```
 
+## Windows Installer & Service
+
+For Windows hosts (e.g., running behind `bunkerweb-windows` on the same machine), GitHub Releases include `terminator-<version>-windows-amd64-setup.exe`:
+
+- **Bundled isolated Python:** Ships a private Python 3.12 runtime under the install directory (`Program Files\Terminator\python`); does not require or modify system Python.
+- **Configurable `DATA_DIR`:** Chosen during setup (default `C:\ProgramData\Terminator\data`), storing `db.sqlite3`, `media/`, `.env`, and service logs outside `Program Files` so upgrades preserve all data.
+- **Interactive `.env` & reverse-proxy defaults:** Prompts for the admin account, public hostname, local port (`127.0.0.1:8000`), and Google Calendar `.ics` URL, auto-generating `SECRET_KEY` and `COOKIE_ENCRYPTION_KEY` and enabling `USE_HTTPS_COOKIES=true` and `TRUST_PROXY_SSL_HEADER=true`.
+- **Windows Service (`TerminatorService`):** Managed via WinSW + Waitress (`terminator_project.windows_service`), starting automatically on boot.
+
+To build the installer locally on Windows (requires Inno Setup 6 and Python 3.12):
+
+```powershell
+./packaging/windows/build_windows.ps1 -Version "0.1.0"
+```
+
 ## Documentation
 
 - [docs/roadmap.md](docs/roadmap.md) — Living feature roadmap (completed, in progress, and planned enhancements).

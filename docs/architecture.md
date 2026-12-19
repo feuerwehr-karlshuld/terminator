@@ -205,6 +205,13 @@ Mount a single host directory to `/data` (configurable via `DATA_DIR`):
 | `TARGET_DJANGO_CMS_ENABLED`, `TARGET_DJANGO_CMS_BASE_URL` | Enable toggle and base URL for Target 1 (`https://www.feuerwehr-karlshuld.de`). |
 | `TARGET_JSON_API_ENABLED`, `TARGET_JSON_API_BASE_URL`, `TARGET_JSON_API_ORIGIN`, `TARGET_JSON_API_CALLER_VERSION`, `TARGET_JSON_API_ORGANIZATION_ID`, `TARGET_JSON_API_DISABLE_PUSH`, `TARGET_JSON_API_SEND_TO_NEWSPAPER` | Target 2 API settings, caller headers, org selection, and push/newspaper notification flags. |
 
+### Windows Service Deployment
+
+On Windows, `terminator` can also be installed via the Inno Setup package (`packaging/windows/terminator.iss`):
+- Runs as `TerminatorService` (WinSW + Waitress) using a private, bundled Python 3.12 embeddable runtime (`python.exe -I`).
+- Binds to `127.0.0.1:8000` by default behind a same-host HTTPS reverse proxy (`bunkerweb-windows`), with `USE_HTTPS_COOKIES=true` and `TRUST_PROXY_SSL_HEADER=true`.
+- Loads `.env` from the user-configured `DATA_DIR` (`settings.py` checks `DATA_DIR/.env` before `BASE_DIR/.env`), keeping `Program Files` read-only and preserving all data and config across upgrades.
+
 ## 9. Security Model
 
 - **Protect `terminator` itself:** Requires login, CSRF protection enabled, and should sit behind HTTPS (reverse proxy) or VPN in production because logged-in users can trigger writes to both target sites.

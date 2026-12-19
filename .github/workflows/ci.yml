@@ -27,6 +27,9 @@ jobs:
   ci:
     name: Build, Test and Publish
     runs-on: ubuntu-latest
+    outputs:
+      image_tag: ${{ env.IMAGE_TAG }}
+      new_release_version: ${{ steps.semantic.outputs.new_release_version }}
     permissions:
       contents: write # semantic-release: create tag and GitHub release
       packages: write # push container images to ghcr.io
@@ -115,3 +118,144 @@ jobs:
         uses: cycjimmy/semantic-release-action@ad51787758d9654d5a75150a89a6fa9b3ccef95e # v8.1.4
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  windows-installer:
+    name: Build & Smoke Test Windows Installer
+    needs: ci
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Ensure Inno Setup is installed
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Build Windows Installer
+        shell: pwsh
+        run: |
+          ./packaging/windows/build_windows.ps1 -Version "${{ needs.ci.outputs.image_tag }}"
+
+      - name: Smoke Test Windows Service Installer
+        shell: pwsh
+        run: |
+          $Installer = (Get-ChildItem -Path dist -Filter "terminator-*-windows-amd64-setup.exe" | Select-Object -First 1).FullName
+          $SmokeAppDir = Join-Path $env:RUNNER_TEMP "terminator-smoke-app"
+          $SmokeDataDir = Join-Path $env:RUNNER_TEMP "terminator-smoke-data"
+
+          Write-Host "Installing $Installer silently..."
+          $proc = Start-Process -FilePath $Installer -ArgumentList @(
+            "/VERYSILENT",
+            "/SUPPRESSMSGBOXES",
+            "/NORESTART",
+            "/DIR=$SmokeAppDir",
+            "/DATA_DIR=$SmokeDataDir",
+            "/PUBLIC_HOST=terminator.test.local",
+            "/PORT=8000",
+            "/ADMIN_USERNAME=smoketest",
+            "/ADMIN_PASSWORD=SmokeTestPassword123!"
+          ) -Wait -PassThru
+          if ($proc.ExitCode -ne 0) {
+            throw "Installer failed with exit code $($proc.ExitCode)"
+          }
+
+          $svc = Get-Service -Name "TerminatorService" -ErrorAction Stop
+          try {
+            $svc.WaitForStatus("Running", [TimeSpan]::FromSeconds(30))
+          } catch {
+            $svc.Refresh()
+            $errLog = Join-Path $SmokeDataDir "logs\TerminatorService.err.log"
+            $outLog = Join-Path $SmokeDataDir "logs\TerminatorService.out.log"
+            if (Test-Path $errLog) { Get-Content $errLog -Tail 50 }
+            if (Test-Path $outLog) { Get-Content $outLog -Tail 50 }
+            throw "Expected TerminatorService to be Running within 30s, got $($svc.Status)"
+          }
+
+          if (-not (Test-Path (Join-Path $SmokeDataDir ".env"))) {
+            throw "Expected .env in $SmokeDataDir"
+          }
+          if (-not (Test-Path (Join-Path $SmokeDataDir "db.sqlite3"))) {
+            throw "Expected db.sqlite3 in $SmokeDataDir"
+          }
+
+          Write-Host "Polling http://127.0.0.1:8000/login/ ..."
+          $ok = $false
+          for ($i = 0; $i -lt 30; $i++) {
+            try {
+              $resp = Invoke-WebRequest -Uri "http://127.0.0.1:8000/login/" `
+                -Headers @{ "Host" = "terminator.test.local"; "X-Forwarded-Proto" = "https" } `
+                -UseBasicParsing -TimeoutSec 5
+              if ($resp.StatusCode -eq 200 -and $resp.Content -match "csrfmiddlewaretoken") {
+                Write-Host "Login page loaded successfully (HTTP 200)."
+                $ok = $true
+                break
+              }
+            } catch {
+              Start-Sleep -Seconds 1
+            }
+          }
+          if (-not $ok) {
+            $errLog = Join-Path $SmokeDataDir "logs\TerminatorService.err.log"
+            if (Test-Path $errLog) { Get-Content $errLog -Tail 50 }
+            throw "Timed out waiting for login page on http://127.0.0.1:8000/login/"
+          }
+
+          Write-Host "Running uninstaller silently..."
+          $uninst = Join-Path $SmokeAppDir "unins000.exe"
+          $uproc = Start-Process -FilePath $uninst -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART") -Wait -PassThru
+          if ($uproc.ExitCode -ne 0) {
+            throw "Uninstaller failed with exit code $($uproc.ExitCode)"
+          }
+
+          $removed = $false
+          for ($i = 0; $i -lt 15; $i++) {
+            if (-not (Get-Service -Name "TerminatorService" -ErrorAction SilentlyContinue)) {
+              $removed = $true
+              break
+            }
+            Start-Sleep -Seconds 1
+          }
+          if (-not $removed) {
+            throw "TerminatorService still exists after uninstall"
+          }
+          if (-not (Test-Path (Join-Path $SmokeDataDir ".env"))) {
+            throw "DATA_DIR/.env was not preserved on uninstall"
+          }
+
+      - name: Upload Windows Installer Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: dist/terminator-*-windows-amd64-setup.exe
+          if-no-files-found: error
+
+  attach-windows-release:
+    name: Attach Windows Installer to Release
+    needs: [ci, windows-installer]
+    if: github.ref == 'refs/heads/main' && needs.ci.outputs.new_release_version != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Windows Installer Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-installer
+          path: dist
+
+      - name: Upload Installer to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "v${{ needs.ci.outputs.new_release_version }}" dist/terminator-*-windows-amd64-setup.exe --clobber

@@ -9,7 +9,10 @@ from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-load_dotenv(BASE_DIR / ".env")
+_raw_data_dir = os.environ.get("DATA_DIR", "").strip()
+if _raw_data_dir:
+    load_dotenv(Path(_raw_data_dir) / ".env", override=False)
+load_dotenv(BASE_DIR / ".env", override=False)
 
 
 def _env_bool(name: str, default: bool = False) -> bool:
