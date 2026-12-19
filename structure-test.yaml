@@ -1,0 +1,102 @@
+schemaVersion: 2.0.0
+
+fileExistenceTests:
+  - name: 'App directory exists and is owned by appuser'
+    path: /app
+    shouldExist: true
+    uid: 10001
+    gid: 10001
+
+  - name: 'Entrypoint script exists and is executable'
+    path: /app/entrypoint.sh
+    shouldExist: true
+    uid: 10001
+    gid: 10001
+    isExecutableBy: 'owner'
+
+  - name: 'Django manage.py exists'
+    path: /app/manage.py
+    shouldExist: true
+    uid: 10001
+    gid: 10001
+
+  - name: 'Collected staticfiles manifest exists'
+    path: /app/staticfiles/staticfiles.json
+    shouldExist: true
+    uid: 10001
+    gid: 10001
+
+  - name: 'Persistent data directory exists and is owned by appuser'
+    path: /data
+    shouldExist: true
+    uid: 10001
+    gid: 10001
+
+  - name: 'Persistent media directory exists and is owned by appuser'
+    path: /data/media
+    shouldExist: true
+    uid: 10001
+    gid: 10001
+
+  - name: 'No .env file baked into image'
+    path: /app/.env
+    shouldExist: false
+
+  - name: 'No har directory baked into image'
+    path: /app/har
+    shouldExist: false
+
+  - name: 'No local data directory baked into /app/data'
+    path: /app/data
+    shouldExist: false
+
+commandTests:
+  - name: 'Python 3.12 is installed'
+    command: 'python'
+    args: ['--version']
+    expectedOutput:
+      - 'Python 3\.12\..*'
+
+  - name: 'Container runs as non-root appuser (uid 10001)'
+    command: 'id'
+    args: ['-u']
+    expectedOutput:
+      - '10001'
+
+  - name: 'Required Python packages are importable'
+    command: 'python'
+    args:
+      - '-c'
+      - 'import django, httpx, bs4, cryptography, icalendar, recurring_ical_events, gunicorn, whitenoise, dotenv; print("OK")'
+    expectedOutput:
+      - 'OK'
+
+  - name: 'Django migrations are up to date (no pending model changes)'
+    command: 'env'
+    args:
+      - 'SECRET_KEY=structure-test-placeholder-key'
+      - 'DEBUG=false'
+      - 'DATA_DIR=/tmp/cst-data'
+      - 'python'
+      - 'manage.py'
+      - 'makemigrations'
+      - '--check'
+      - '--dry-run'
+    expectedOutput:
+      - 'No changes detected'
+
+metadataTest:
+  exposedPorts: ['8000']
+  volumes: ['/data']
+  entrypoint: ['/app/entrypoint.sh']
+  workdir: '/app'
+  user: 'appuser'
+  envVars:
+    - key: DATA_DIR
+      value: '/data'
+    - key: GUNICORN_BIND
+      value: '0.0.0.0:8000'
+    - key: PYTHONUNBUFFERED
+      value: '1'
+    - key: PYTHONDONTWRITEBYTECODE
+      value: '1'

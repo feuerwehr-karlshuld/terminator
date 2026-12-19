@@ -1,0 +1,65 @@
+{% extends "syncer/base.html" %}
+{% block title %}{% if profile %}Edit {{ profile.name }}{% else %}New Event Profile{% endif %} — terminator{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>{% if profile %}Edit profile: {{ profile.name }}{% else %}New Event Profile{% endif %}</h1>
+    <p class="subtitle">Saving changes updates local drift state for linked appointments (never pushes live automatically).</p>
+  </div>
+  <div class="actions-row">
+    <a href="{% url 'profiles_list' %}" class="btn">Back to profiles</a>
+  </div>
+</div>
+
+<div class="grid-2">
+  <div class="card">
+    <form method="post" class="form-grid">
+      {% csrf_token %}
+      {% for field in form %}
+      <div class="field">
+        <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+        {{ field }}
+        {% if field.help_text %}<div class="help">{{ field.help_text }}</div>{% endif %}
+        {{ field.errors }}
+      </div>
+      {% endfor %}
+      <div class="actions-row">
+        <button type="submit" class="btn btn-primary">Save profile</button>
+      </div>
+    </form>
+
+    {% if profile and profile.image_file %}
+    <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border);">
+      <div class="small muted" style="margin-bottom:6px;">
+        Cached image preview{% if profile.django_cms_filer_id %} (Filer ID: <code>{{ profile.django_cms_filer_id }}</code>){% endif %}:
+      </div>
+      <img src="{% url 'serve_media' profile.image_file.name %}" alt="{{ profile.image_text|default:profile.name }}" style="max-width:280px;max-height:200px;border-radius:6px;border:1px solid var(--border);">
+    </div>
+    {% endif %}
+
+    {% if profile %}
+    <hr style="border:none;border-top:1px solid var(--border);margin:20px 0 14px;">
+    <form method="post" action="{% url 'profile_delete' profile.pk %}" onsubmit="return confirm('Delete profile {{ profile.name }}? Linked appointments will fall back to their Google description.');">
+      {% csrf_token %}
+      <button type="submit" class="btn btn-danger btn-sm">Delete profile</button>
+    </form>
+    {% endif %}
+  </div>
+
+  <div class="card">
+    <h2>Linked appointments</h2>
+    {% if linked_appointments %}
+    <ul style="list-style:none;padding:0;margin:0;">
+      {% for appt in linked_appointments %}
+      <li style="padding:7px 0;border-bottom:1px solid var(--border);">
+        <a href="{% url 'appointment_detail' appt.pk %}"><strong>{{ appt.title }}</strong></a>
+        <div class="muted small">{{ appt.start_at|date:"d.m.Y H:i" }}</div>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="muted small">No appointments linked yet. Assign this profile from the Appointments list or configure an auto-match rule.</p>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

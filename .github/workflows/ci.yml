@@ -1,0 +1,117 @@
+name: CI Build, Test and Release
+
+on:
+  push:
+    branches:
+      - 'main'
+  pull_request:
+    branches:
+      - 'main'
+    types:
+      - opened
+      - reopened
+      - synchronize
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.ref }}-${{ github.workflow }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  IMAGE_NAME: ghcr.io/feuerwehr-karlshuld/terminator
+  NODE_VERSION: '22'
+  PYTHON_VERSION: '3.12'
+
+jobs:
+  ci:
+    name: Build, Test and Publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # semantic-release: create tag and GitHub release
+      packages: write # push container images to ghcr.io
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install dependencies for semantic-release-action
+        run: npm install --no-save -D conventional-changelog-conventionalcommits@7.0.2
+
+      - name: Getting next release version
+        id: semantic
+        uses: cycjimmy/semantic-release-action@ad51787758d9654d5a75150a89a6fa9b3ccef95e # v8.1.4
+        with:
+          dry_run: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Determine image tag
+        run: |
+          if [ -n "${{ steps.semantic.outputs.new_release_version }}" ]; then
+            echo "IMAGE_TAG=${{ steps.semantic.outputs.new_release_version }}" >> "$GITHUB_ENV"
+          else
+            echo "IMAGE_TAG=sha-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run Django checks, migration verification, and tests
+        env:
+          DATA_DIR: ./data
+          SECRET_KEY: ci-test-secret-key
+          DEBUG: 'false'
+        run: |
+          mkdir -p "$DATA_DIR"
+          python manage.py check
+          python manage.py makemigrations --check --dry-run
+          python manage.py collectstatic --noinput
+          python manage.py test
+
+      - name: Build container image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          tags: ${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}
+          load: true
+
+      - name: Run container structure test
+        run: |
+          sudo curl -Lso /usr/local/bin/container-structure-test https://storage.googleapis.com/container-structure-test/latest/container-structure-test-linux-amd64
+          sudo chmod a+x /usr/local/bin/container-structure-test
+          container-structure-test test --config structure-test.yaml --image "${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}"
+
+      - name: Login to GHCR
+        if: github.ref == 'refs/heads/main' && steps.semantic.outputs.new_release_version != ''
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push container image to GHCR
+        if: github.ref == 'refs/heads/main' && steps.semantic.outputs.new_release_version != ''
+        run: |
+          docker tag "${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}" "${{ env.IMAGE_NAME }}:latest"
+          docker push "${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}"
+          docker push "${{ env.IMAGE_NAME }}:latest"
+
+      - name: Create Release
+        if: github.ref == 'refs/heads/main' && steps.semantic.outputs.new_release_version != ''
+        uses: cycjimmy/semantic-release-action@ad51787758d9654d5a75150a89a6fa9b3ccef95e # v8.1.4
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,0 +1,178 @@
+{% extends "syncer/base.html" %}
+{% block title %}Appointments — terminator{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Appointments</h1>
+    <p class="subtitle">Google Calendar is the source of truth. Nothing is pushed live until you click Sync.</p>
+  </div>
+  <div class="actions-row">
+    <form method="post" action="{% url 'refresh_calendar' %}">
+      {% csrf_token %}
+      <button type="submit" class="btn">Refresh Google Calendar</button>
+    </form>
+    <form method="post" action="{% url 'sync_all' %}">
+      {% csrf_token %}
+      <button type="submit" class="btn btn-primary">Sync all eligible</button>
+    </form>
+  </div>
+</div>
+
+<div class="conn-bar">
+  <span class="muted">Connections:</span>
+  {% for session in sessions %}
+  <a href="{% url 'connections' %}" class="badge badge-{{ session.auth_status }}">
+    {{ session.get_target_display }}: {{ session.get_auth_status_display }}
+  </a>
+  {% endfor %}
+</div>
+
+<div class="stats">
+  <div class="stat"><div class="stat-num">{{ stats.upcoming }}</div><div class="stat-label">Upcoming</div></div>
+  <div class="stat"><div class="stat-num">{{ stats.out_of_sync }}</div><div class="stat-label">Out of sync</div></div>
+  <div class="stat"><div class="stat-num">{{ stats.synced }}</div><div class="stat-label">Synced target entries</div></div>
+  <div class="stat"><div class="stat-num">{{ stats.errors }}</div><div class="stat-label">Errors</div></div>
+  <div class="stat"><div class="stat-num">{{ stats.pending_delete }}</div><div class="stat-label">Pending delete</div></div>
+</div>
+
+<div class="filter-bar">
+  <div class="pills">
+    <a class="pill {% if filter_name == 'upcoming' %}active{% endif %}" href="?filter=upcoming{% if query %}&q={{ query|urlencode }}{% endif %}">Upcoming</a>
+    <a class="pill {% if filter_name == 'out_of_sync' %}active{% endif %}" href="?filter=out_of_sync{% if query %}&q={{ query|urlencode }}{% endif %}">Needs sync</a>
+    <a class="pill {% if filter_name == 'errors' %}active{% endif %}" href="?filter=errors{% if query %}&q={{ query|urlencode }}{% endif %}">Errors</a>
+    <a class="pill {% if filter_name == 'pending_delete' %}active{% endif %}" href="?filter=pending_delete{% if query %}&q={{ query|urlencode }}{% endif %}">Pending delete</a>
+    <a class="pill {% if filter_name == 'dont_sync' %}active{% endif %}" href="?filter=dont_sync{% if query %}&q={{ query|urlencode }}{% endif %}">Don't sync</a>
+    <a class="pill {% if filter_name == 'all' %}active{% endif %}" href="?filter=all{% if query %}&q={{ query|urlencode }}{% endif %}">All</a>
+  </div>
+  <form method="get" class="actions-row">
+    <input type="hidden" name="filter" value="{{ filter_name }}">
+    <input type="search" name="q" value="{{ query }}" placeholder="Search title, location, profile…" class="search-input">
+    <button type="submit" class="btn btn-sm">Filter</button>
+  </form>
+</div>
+
+{% if rows %}
+<form method="post" action="{% url 'bulk_action' %}">
+  {% csrf_token %}
+  <input type="hidden" name="next" value="{{ request.get_full_path }}">
+  <div class="bulk-bar">
+    <select name="profile_id" class="search-input" style="min-width:190px;">
+      <option value="">— Clear profile —</option>
+      {% for p in profiles %}
+      <option value="{{ p.pk }}">{{ p.name }}</option>
+      {% endfor %}
+    </select>
+    <button type="submit" name="action" value="assign_profile" class="btn btn-sm">Assign profile to selected</button>
+    <button type="submit" name="action" value="sync_selected" class="btn btn-sm btn-accent">Sync selected</button>
+    <button type="submit" name="action" value="disable_sync" class="btn btn-sm">Mark don't sync</button>
+    <button type="submit" name="action" value="enable_sync" class="btn btn-sm">Enable sync</button>
+    <button type="submit" name="action" value="delete_selected" class="btn btn-sm btn-danger" onclick="return confirm('Delete selected appointments from all connected target websites?');">Delete selected from targets</button>
+  </div>
+
+  <table>
+    <thead>
+      <tr>
+        <th style="width:32px;"><input type="checkbox" id="select-all-appts" aria-label="Select all appointments"></th>
+        <th>Date &amp; Time</th>
+        <th>Appointment</th>
+        <th>Event Profile</th>
+        {% if has_cms %}
+        <th>Feuerwehr Karlshuld (Django CMS)</th>
+        {% endif %}
+        {% if has_heimat %}
+        <th>heimat-info.de</th>
+        {% endif %}
+        <th>Actions</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in rows %}
+      {% with appt=row.appointment %}
+      <tr>
+        <td>
+          <input type="checkbox" name="appointment_ids" value="{{ appt.pk }}" aria-label="Select {{ appt.title }}">
+        </td>
+        <td style="white-space:nowrap;">
+          <div><strong>{{ appt.start_at|date:"d.m.Y" }}</strong></div>
+          <div class="muted small">
+            {% if appt.all_day %}All day{% else %}{{ appt.start_at|date:"H:i" }}{% if appt.end_at %}–{{ appt.end_at|date:"H:i" }}{% endif %}{% endif %}
+          </div>
+        </td>
+        <td>
+          <div>
+            <a href="{% url 'appointment_detail' appt.pk %}"><strong>{{ appt.title }}</strong></a>
+            {% if appt.source_status == "cancelled" or appt.missing_from_source %}
+            <span class="badge badge-cancelled">{% if appt.missing_from_source %}Missing{% else %}Cancelled{% endif %}</span>
+            {% endif %}
+            {% if not appt.sync_enabled %}
+            <span class="badge badge-pending">Don't sync</span>
+            {% endif %}
+          </div>
+          {% if appt.location %}<div class="muted small">{{ appt.location }}</div>{% endif %}
+          {% if appt.recurring_event_id %}<div class="muted small">Recurring series</div>{% endif %}
+        </td>
+        <td>
+          {% if appt.profile %}
+          <a href="{% url 'profile_edit' appt.profile.pk %}">{{ appt.profile.name }}</a>
+          {% else %}
+          <span class="muted small">None</span>
+          {% endif %}
+        </td>
+        {% if row.cms_cell %}
+        {% with tc=row.cms_cell %}
+        <td>
+          <span class="badge badge-{{ tc.status }}"{% if tc.last_error %} title="{{ tc.last_error }}"{% endif %}>{{ tc.status_label }}</span>
+          {% if tc.remote_id %}<div class="muted small">ID: {{ tc.remote_id|truncatechars:14 }}</div>{% endif %}
+          {% if tc.last_synced_at %}<div class="muted small">{{ tc.last_synced_at|date:"d.m. H:i" }}</div>{% endif %}
+        </td>
+        {% endwith %}
+        {% endif %}
+        {% if row.heimat_cell %}
+        {% with tc=row.heimat_cell %}
+        <td>
+          <span class="badge badge-{{ tc.status }}"{% if tc.last_error %} title="{{ tc.last_error }}"{% endif %}>{{ tc.status_label }}</span>
+          <div style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap;">
+            <span class="badge {% if tc.is_jugend %}badge-out_of_sync{% else %}badge-pending{% endif %}">{{ tc.account_label }}</span>
+            <span class="badge {% if tc.push_enabled %}badge-connected{% else %}badge-pending{% endif %}">Push: {% if tc.push_enabled %}On{% else %}Off{% endif %}</span>
+          </div>
+          {% if tc.remote_id %}<div class="muted small">ID: {{ tc.remote_id|truncatechars:14 }}</div>{% endif %}
+          {% if tc.last_synced_at %}<div class="muted small">{{ tc.last_synced_at|date:"d.m. H:i" }}</div>{% endif %}
+          {% if tc.other_state %}<div class="muted small">Also on {{ tc.other_state.get_target_display }}</div>{% endif %}
+        </td>
+        {% endwith %}
+        {% endif %}
+        <td style="white-space:nowrap;">
+          <button type="submit" form="sync-form-{{ appt.pk }}" class="btn btn-sm btn-primary"{% if not appt.sync_enabled %} disabled{% endif %}>Sync</button>
+          <a href="{% url 'appointment_detail' appt.pk %}" class="btn btn-sm">Details</a>
+        </td>
+      </tr>
+      {% endwith %}
+      {% endfor %}
+    </tbody>
+  </table>
+</form>
+
+{% for row in rows %}
+<form id="sync-form-{{ row.appointment.pk }}" method="post" action="{% url 'sync_single' row.appointment.pk %}" style="display:none;">
+  {% csrf_token %}
+  <input type="hidden" name="next" value="{{ request.get_full_path }}">
+</form>
+{% endfor %}
+
+{% else %}
+<div class="card empty-state">
+  No appointments match this filter yet. Click <strong>Refresh Google Calendar</strong> to import events.
+</div>
+{% endif %}
+<script>
+  document.addEventListener("DOMContentLoaded", function() {
+    const selectAll = document.getElementById("select-all-appts");
+    if (!selectAll) return;
+    selectAll.addEventListener("change", function() {
+      document.querySelectorAll('input[name="appointment_ids"]').forEach(function(cb) {
+        cb.checked = selectAll.checked;
+      });
+    });
+  });
+</script>
+{% endblock %}

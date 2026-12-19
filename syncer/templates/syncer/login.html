@@ -1,0 +1,25 @@
+{% extends "syncer/base.html" %}
+{% block title %}Sign in — terminator{% endblock %}
+{% block content %}
+<div class="login-wrap">
+  <div class="card">
+    <h1 style="margin:0 0 6px;font-size:20px;">terminator</h1>
+    <p class="subtitle" style="margin-bottom:18px;">Sign in to manage appointment enrichment and target syncs.</p>
+    {% if form.errors %}
+    <div class="alert alert-error" style="margin-bottom:14px;">Invalid username or password.</div>
+    {% endif %}
+    <form method="post" class="form-grid">
+      {% csrf_token %}
+      <div class="field">
+        <label for="id_username">Username</label>
+        <input id="id_username" type="text" name="username" required autofocus>
+      </div>
+      <div class="field">
+        <label for="id_password">Password</label>
+        <input id="id_password" type="password" name="password" required>
+      </div>
+      <button type="submit" class="btn btn-primary" style="justify-content:center;">Sign in</button>
+    </form>
+  </div>
+</div>
+{% endblock %}

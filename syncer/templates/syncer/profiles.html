@@ -1,0 +1,65 @@
+{% extends "syncer/base.html" %}
+{% block title %}Event Profiles — terminator{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Event Profiles</h1>
+    <p class="subtitle">Reusable descriptions and target taxonomy shared across recurring series and related single events.</p>
+  </div>
+  <div class="actions-row">
+    <a href="{% url 'profile_create' %}" class="btn btn-primary">New profile</a>
+  </div>
+</div>
+
+{% if profiles %}
+<table>
+  <thead>
+    <tr>
+      <th>Name</th>
+      <th>heimat-info.de</th>
+      <th>Auto-match rule</th>
+      <th>Series default</th>
+      <th>Linked appointments</th>
+      <th>Updated</th>
+      <th></th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for profile in profiles %}
+    <tr>
+      <td>
+        <a href="{% url 'profile_edit' profile.pk %}"><strong>{{ profile.name }}</strong></a>
+        {% if profile.location %}
+        <div class="muted small">{{ profile.location }}</div>
+        {% endif %}
+        {% if profile.text %}
+        <div class="muted small">{{ profile.text|striptags|truncatechars:90 }}</div>
+        {% endif %}
+      </td>
+      <td>
+        <span class="badge {% if profile.heimat_info_target == 'json_api_jugend' %}badge-out_of_sync{% else %}badge-pending{% endif %}">{{ profile.get_heimat_info_target_display }}</span>
+        <span class="badge {% if profile.heimat_info_push %}badge-connected{% else %}badge-pending{% endif %}">Push: {% if profile.heimat_info_push %}On{% else %}Off{% endif %}</span>
+      </td>
+      <td>
+        {% if profile.match_mode == "none" %}
+        <span class="muted small">Manual only</span>
+        {% else %}
+        <span class="small">{{ profile.get_match_mode_display }}: <code>{{ profile.match_pattern }}</code></span>
+        {% endif %}
+      </td>
+      <td>{% if profile.is_default_for_series %}Yes{% else %}No{% endif %}</td>
+      <td>{{ profile.appointment_count }}</td>
+      <td class="small muted">{{ profile.updated_at|date:"d.m.Y H:i" }}</td>
+      <td style="white-space:nowrap;">
+        <a href="{% url 'profile_edit' profile.pk %}" class="btn btn-sm">Edit</a>
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<div class="card empty-state">
+  No event profiles yet. Create one to reuse descriptions and tags/pools across appointments.
+</div>
+{% endif %}
+{% endblock %}

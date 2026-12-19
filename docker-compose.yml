@@ -1,0 +1,12 @@
+services:
+  terminator:
+    build: .
+    container_name: terminator
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "8000:8000"
+    volumes:
+      # Mount the directory (not just db.sqlite3) so SQLite WAL -wal/-shm files work.
+      - ./data:/data

@@ -1,0 +1,59 @@
+{% load static %}<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}terminator{% endblock %}</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6' fill='%23ef4444'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="{% static 'syncer/app.css' %}">
+  <script src="https://cdn.jsdelivr.net/npm/tinymce@6/tinymce.min.js" referrerpolicy="origin"></script>
+  <script>
+    document.addEventListener("DOMContentLoaded", function() {
+      tinymce.init({
+        selector: '.rich-text',
+        menubar: false,
+        plugins: 'lists link',
+        toolbar: 'bold italic underline | bullist numlist | link | removeformat',
+        valid_elements: 'p,br,strong,em,u,ul,ol,li,a[href]',
+        height: 250,
+        statusbar: false,
+        branding: false
+      });
+    });
+  </script>
+</head>
+<body>
+  {% if user.is_authenticated %}
+  <header class="topbar">
+    <a class="brand" href="{% url 'appointments_list' %}">
+      <span class="brand-dot" aria-hidden="true"></span>
+      terminator
+    </a>
+    <nav class="nav" aria-label="Primary navigation">
+      <a href="{% url 'appointments_list' %}" class="{% if active_nav == 'appointments' %}active{% endif %}">Appointments</a>
+      <a href="{% url 'profiles_list' %}" class="{% if active_nav == 'profiles' %}active{% endif %}">Event Profiles</a>
+      <a href="{% url 'connections' %}" class="{% if active_nav == 'connections' %}active{% endif %}">Connections</a>
+      {% if user.is_staff %}
+      <a href="/django-admin/">Admin</a>
+      {% endif %}
+      <form method="post" action="{% url 'logout' %}">
+        {% csrf_token %}
+        <button type="submit">Log out ({{ user.username }})</button>
+      </form>
+    </nav>
+  </header>
+  {% endif %}
+
+  <main class="container">
+    {% if messages %}
+    <div class="messages" role="status">
+      {% for message in messages %}
+      <div class="alert alert-{{ message.tags|default:'info' }}">{{ message }}</div>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

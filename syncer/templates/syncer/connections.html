@@ -1,0 +1,71 @@
+{% extends "syncer/base.html" %}
+{% block title %}Connections — terminator{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Target Connections</h1>
+    <p class="subtitle">Option A pass-through login: passwords are used only in memory for login and never stored.</p>
+  </div>
+  {% if next_url %}
+  <div class="actions-row">
+    <a href="{{ next_url }}" class="btn">Return to previous page</a>
+  </div>
+  {% endif %}
+</div>
+
+<div class="grid-2">
+  {% for card in cards %}
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+      <h2 style="margin:0;">{{ card.label }}</h2>
+      <span class="badge badge-{{ card.session.auth_status }}">{{ card.session.get_auth_status_display }}</span>
+    </div>
+    <p class="small muted" style="margin:0 0 12px;">{{ card.auth_hint }}</p>
+
+    <dl class="dl-grid" style="margin-bottom:14px;">
+      <dt>Endpoint</dt><dd><code>{{ card.base_url }}</code></dd>
+      <dt>Signed-in account</dt><dd>{{ card.session.account_label|default:"—" }}</dd>
+      <dt>Last verified</dt><dd>{{ card.session.last_verified_at|date:"d.m.Y H:i"|default:"—" }}</dd>
+      {% if card.session.token_expires_at %}
+      <dt>Access token exp.</dt><dd>{{ card.session.token_expires_at|date:"d.m.Y H:i" }}</dd>
+      {% endif %}
+      {% if card.session.refresh_expires_at %}
+      <dt>Refresh token exp.</dt><dd>{{ card.session.refresh_expires_at|date:"d.m.Y H:i" }}</dd>
+      {% endif %}
+    </dl>
+
+    {% if card.session.last_error %}
+    <div class="alert alert-error" style="margin-bottom:14px;">{{ card.session.last_error }}</div>
+    {% endif %}
+
+    <form method="post" action="{% url 'connection_action' card.target %}" class="form-grid" autocomplete="off">
+      {% csrf_token %}
+      {% if next_url %}<input type="hidden" name="next" value="{{ next_url }}">{% endif %}
+      <div class="field">
+        <label for="{{ card.form.username.id_for_label }}">{{ card.form.username.label }}</label>
+        {{ card.form.username }}
+      </div>
+      <div class="field">
+        <label for="{{ card.form.password.id_for_label }}">{{ card.form.password.label }}</label>
+        {{ card.form.password }}
+      </div>
+      <div class="actions-row">
+        <button type="submit" name="action" value="login" class="btn btn-primary">Sign in &amp; verify</button>
+      </div>
+    </form>
+
+    <div class="actions-row" style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border);">
+      <form method="post" action="{% url 'connection_action' card.target %}">
+        {% csrf_token %}
+        {% if next_url %}<input type="hidden" name="next" value="{{ next_url }}">{% endif %}
+        <button type="submit" name="action" value="check" class="btn btn-sm">Test session</button>
+      </form>
+      <form method="post" action="{% url 'connection_action' card.target %}">
+        {% csrf_token %}
+        <button type="submit" name="action" value="logout" class="btn btn-sm btn-danger">Clear session</button>
+      </form>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% endblock %}

@@ -1,0 +1,174 @@
+{% extends "syncer/base.html" %}
+{% block title %}{{ appointment.title }} — terminator{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>{{ appointment.resolved_title }}</h1>
+    <p class="subtitle">
+      {{ appointment.resolved_start_at|date:"d.m.Y" }}
+      {% if appointment.resolved_all_day %}(all day){% else %}{{ appointment.resolved_start_at|date:"H:i" }}{% if appointment.resolved_end_at %}–{{ appointment.resolved_end_at|date:"H:i" }}{% endif %}{% endif %}
+      {% if appointment.resolved_location %} · {{ appointment.resolved_location }}{% endif %}
+    </p>
+  </div>
+  <div class="actions-row">
+    <a href="{% url 'appointments_list' %}" class="btn">Back to list</a>
+    <form method="post" action="{% url 'sync_single' appointment.pk %}">
+      {% csrf_token %}
+      <button type="submit" class="btn btn-primary"{% if not appointment.sync_enabled %} disabled{% endif %}>Sync all targets</button>
+    </form>
+  </div>
+</div>
+
+<div class="grid-2">
+  <div class="card">
+    <h2>Google Calendar Source (read-only)</h2>
+    <dl class="dl-grid">
+      <dt>Event ID</dt><dd><code>{{ appointment.google_event_id }}</code></dd>
+      {% if appointment.recurring_event_id %}
+      <dt>Series UID</dt><dd><code>{{ appointment.recurring_event_id }}</code></dd>
+      {% endif %}
+      <dt>Source status</dt>
+      <dd>
+        {{ appointment.source_status }}
+        {% if appointment.missing_from_source %}
+        <span class="badge badge-pending_delete">Missing from feed</span>
+        {% endif %}
+      </dd>
+      <dt>Date &amp; time</dt>
+      <dd>
+        {{ appointment.start_at|date:"d.m.Y" }}
+        {% if appointment.all_day %}(all day){% else %}{{ appointment.start_at|date:"H:i" }}{% if appointment.end_at %}–{{ appointment.end_at|date:"H:i" }}{% endif %}{% endif %}
+      </dd>
+      <dt>Location</dt><dd>{{ appointment.location|default:"—" }}</dd>
+      <dt>Last seen</dt><dd>{{ appointment.last_seen_at|date:"d.m.Y H:i"|default:"—" }}</dd>
+      <dt>Google description</dt>
+      <dd><pre class="preview">{{ appointment.google_description|default:"(empty)" }}</pre></dd>
+    </dl>
+  </div>
+
+  <div class="card">
+    <h2>Enrichment &amp; Sync Settings</h2>
+    <form method="post" class="form-grid">
+      {% csrf_token %}
+      {% for field in form %}
+      <div class="field">
+        <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+        {{ field }}
+        {% if field.help_text %}<div class="help">{{ field.help_text }}</div>{% endif %}
+        {{ field.errors }}
+      </div>
+      {% endfor %}
+      <div class="actions-row" style="flex-wrap:wrap;gap:8px;align-items:center;">
+        <button type="submit" name="action" value="save_settings" class="btn btn-accent">Save settings</button>
+        {% if appointment.profile %}
+        <button type="submit" name="action" value="update_profile" class="btn">Update profile "{{ appointment.profile.name }}"</button>
+        {% endif %}
+      </div>
+      <div class="actions-row" style="flex-wrap:wrap;gap:8px;align-items:center;margin-top:4px;padding-top:10px;border-top:1px solid var(--border);">
+        <input type="text" name="new_profile_name" value="{{ request.POST.new_profile_name|default:'' }}" placeholder="New profile name (default: {{ appointment.resolved_title }})" class="search-input" style="flex:1;min-width:200px;">
+        <button type="submit" name="action" value="save_as_new_profile" class="btn">Save as new profile</button>
+      </div>
+    </form>
+    {% if appointment.resolved_image_file %}
+    <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
+      <div class="small muted" style="margin-bottom:6px;">
+        Cached image preview ({% if appointment.has_override_image %}appointment override{% else %}from profile{% endif %}{% if appointment.resolved_django_cms_filer_id %}, Filer ID: <code>{{ appointment.resolved_django_cms_filer_id }}</code>{% endif %}):
+      </div>
+      <img src="{% url 'serve_media' appointment.resolved_image_file.name %}" alt="{{ appointment.resolved_image_text|default:appointment.resolved_title }}" style="max-width:280px;max-height:200px;border-radius:6px;border:1px solid var(--border);">
+    </div>
+    {% endif %}
+  </div>
+</div>
+
+<div class="grid-2">
+  {% for tc in target_cards %}
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+      <h2 style="margin:0;">{{ tc.label }}</h2>
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+        {% if not tc.is_active %}<span class="badge badge-pending">Inactive account</span>{% endif %}
+        <span class="badge badge-{{ tc.status }}">{{ tc.status_label }}</span>
+      </div>
+    </div>
+
+    <dl class="dl-grid">
+      <dt>Connection</dt>
+      <dd><a href="{% url 'connections' %}" class="badge badge-{{ tc.session.auth_status }}">{{ tc.session.get_auth_status_display }}</a></dd>
+      <dt>Remote ID</dt><dd><code>{{ tc.state.remote_id|default:"(not created yet)" }}</code></dd>
+      <dt>Payload hash</dt><dd><code>{{ tc.payload_hash }}</code></dd>
+      <dt>Last synced</dt><dd>{{ tc.state.last_synced_at|date:"d.m.Y H:i"|default:"—" }}</dd>
+      <dt>Last checked</dt><dd>{{ tc.state.last_checked_at|date:"d.m.Y H:i"|default:"—" }}</dd>
+    </dl>
+
+    {% if tc.state.last_error %}
+    <div class="alert alert-error" style="margin-top:12px;">
+      <strong>Error:</strong> {{ tc.state.last_error }}
+      {% if tc.state.last_response_excerpt %}
+      <pre class="preview" style="margin-top:6px;">{{ tc.state.last_response_excerpt }}</pre>
+      {% endif %}
+    </div>
+    {% endif %}
+
+    <div class="actions-row" style="margin-top:14px;">
+      {% if tc.is_active %}
+      <form method="post" action="{% url 'sync_single' appointment.pk %}">
+        {% csrf_token %}
+        <input type="hidden" name="target" value="{{ tc.target }}">
+        <button type="submit" class="btn btn-sm btn-primary"{% if not appointment.sync_enabled or tc.status == 'pending_delete' %} disabled{% endif %}>
+          {% if tc.state.remote_id %}Update on target{% else %}Create on target{% endif %}
+        </button>
+      </form>
+      {% endif %}
+      {% if tc.state.remote_id %}
+      <form method="post" action="{% url 'verify_remote' appointment.pk %}">
+        {% csrf_token %}
+        <input type="hidden" name="target" value="{{ tc.target }}">
+        <button type="submit" class="btn btn-sm">Verify remote</button>
+      </form>
+      <form method="post" action="{% url 'delete_remote' appointment.pk %}" onsubmit="return confirm('Delete this appointment from {{ tc.label }}?');">
+        {% csrf_token %}
+        <input type="hidden" name="target" value="{{ tc.target }}">
+        <button type="submit" class="btn btn-sm btn-danger">Delete from target</button>
+      </form>
+      {% endif %}
+    </div>
+
+    <details style="margin-top:12px;">
+      <summary class="small muted" style="cursor:pointer;">Outgoing payload preview (dry-run)</summary>
+      <pre class="preview">{{ tc.preview|pprint }}</pre>
+    </details>
+  </div>
+  {% endfor %}
+</div>
+{{ profiles_data|json_script:"profiles-data" }}
+<script>
+  document.addEventListener("DOMContentLoaded", function() {
+    const dataEl = document.getElementById("profiles-data");
+    const profileSelect = document.getElementById("id_profile");
+    if (!dataEl || !profileSelect) return;
+    const profiles = JSON.parse(dataEl.textContent);
+    const subtitleEl = document.getElementById("id_override_subtitle");
+    const locationEl = document.getElementById("id_override_location");
+    const textEl = document.getElementById("id_override_text");
+    const imgUrlEl = document.getElementById("id_override_image_url");
+    const filerIdEl = document.getElementById("id_override_django_cms_filer_id");
+    const imgTextEl = document.getElementById("id_override_image_text");
+
+    profileSelect.addEventListener("change", function() {
+      const prof = profiles[this.value] || { subtitle: "", location: "", text: "", image_url: "", django_cms_filer_id: "", image_text: "" };
+      if (subtitleEl) subtitleEl.value = prof.subtitle || "";
+      if (locationEl) locationEl.value = prof.location || "";
+      if (imgUrlEl) imgUrlEl.value = prof.image_url || "";
+      if (filerIdEl) filerIdEl.value = prof.django_cms_filer_id || "";
+      if (imgTextEl) imgTextEl.value = prof.image_text || "";
+      if (textEl) {
+        textEl.value = prof.text || "";
+        if (window.tinymce) {
+          const ed = window.tinymce.get(textEl.id);
+          if (ed) ed.setContent(prof.text || "");
+        }
+      }
+    });
+  });
+</script>
+{% endblock %}
