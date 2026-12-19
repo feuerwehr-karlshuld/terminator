@@ -26,6 +26,10 @@ venv/
 staticfiles/
 node_modules/
 
+# Build & packaging outputs
+build/
+dist/
+
 # Editors / OS
 .vscode/
 .idea/

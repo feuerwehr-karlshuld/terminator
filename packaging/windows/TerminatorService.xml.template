@@ -1,0 +1,21 @@
+<service>
+  <id>TerminatorService</id>
+  <name>Terminator Appointment Syncer</name>
+  <description>Terminator Django web application and appointment syncer service.</description>
+  <executable>{{APP_DIR}}\python\python.exe</executable>
+  <arguments>-I -m terminator_project.windows_service</arguments>
+  <workingdirectory>{{APP_DIR}}</workingdirectory>
+  <startmode>Automatic</startmode>
+  <onfailure action="restart" delay="10 sec"/>
+  <onfailure action="restart" delay="30 sec"/>
+  <resetfailure>1 hour</resetfailure>
+  <env name="DATA_DIR" value="{{DATA_DIR}}"/>
+  <env name="PYTHONNOUSERSITE" value="1"/>
+  <env name="PYTHONDONTWRITEBYTECODE" value="1"/>
+  <env name="PYTHONUTF8" value="1"/>
+  <logpath>{{DATA_DIR}}\logs</logpath>
+  <log mode="roll-by-size">
+    <sizeThreshold>10240</sizeThreshold>
+    <keepFiles>5</keepFiles>
+  </log>
+</service>
