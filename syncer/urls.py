@@ -37,5 +37,7 @@ urlpatterns = [
         views.connection_action_view,
         name="connection_action",
     ),
+    path("filer/browse/", views.filer_browse_view, name="filer_browse"),
+    path("filer/proxy/", views.filer_proxy_view, name="filer_proxy"),
     path("media/<path:path>", views.serve_media_view, name="serve_media"),
 ]
