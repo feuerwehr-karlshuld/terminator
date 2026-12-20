@@ -18,7 +18,7 @@
   <div class="card">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
       <h2 style="margin:0;">{{ card.label }}</h2>
-      <span class="badge badge-{{ card.session.auth_status }}">{{ card.session.get_auth_status_display }}</span>
+      <span class="badge badge-{{ card.session.effective_auth_status }}">{{ card.session.effective_auth_status_display }}</span>
     </div>
     <p class="small muted" style="margin:0 0 12px;">{{ card.auth_hint }}</p>
 
@@ -27,7 +27,7 @@
       <dt>Signed-in account</dt><dd>{{ card.session.account_label|default:"—" }}</dd>
       <dt>Last verified</dt><dd>{{ card.session.last_verified_at|date:"d.m.Y H:i"|default:"—" }}</dd>
       {% if card.session.token_expires_at %}
-      <dt>Access token exp.</dt><dd>{{ card.session.token_expires_at|date:"d.m.Y H:i" }}</dd>
+      <dt>Access token exp.</dt><dd>{{ card.session.token_expires_at|date:"d.m.Y H:i" }}{% if card.session.token_expiry_hint %} <span class="muted small">({{ card.session.token_expiry_hint }})</span>{% endif %}</dd>
       {% endif %}
       {% if card.session.refresh_expires_at %}
       <dt>Refresh token exp.</dt><dd>{{ card.session.refresh_expires_at|date:"d.m.Y H:i" }}</dd>

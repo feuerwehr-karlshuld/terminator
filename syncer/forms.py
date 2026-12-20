@@ -1,7 +1,12 @@
 """Django forms for EventProfile, Appointment overrides, and pass-through target login."""
 from __future__ import annotations
 
+from datetime import datetime, time, timezone as dt_timezone
+from zoneinfo import ZoneInfo
+
 from django import forms
+from django.conf import settings
+from django.utils import timezone
 
 from .images import extract_filer_id
 from .models import (
@@ -225,6 +230,169 @@ class AppointmentEditForm(forms.ModelForm):
         if extracted_id and not (cleaned.get("override_django_cms_filer_id") or "").strip():
             cleaned["override_django_cms_filer_id"] = extracted_id
         return cleaned
+
+
+class ManualAppointmentForm(forms.Form):
+    title = forms.CharField(
+        max_length=255,
+        label="Title",
+        widget=forms.TextInput(attrs={"placeholder": "e.g. Monatsübung März"}),
+    )
+    start_date = forms.DateField(
+        label="Start date",
+        input_formats=["%Y-%m-%d"],
+        widget=forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"),
+    )
+    start_time = forms.TimeField(
+        required=False,
+        label="Start time",
+        input_formats=["%H:%M", "%H:%M:%S"],
+        widget=forms.TimeInput(attrs={"type": "time"}, format="%H:%M"),
+        help_text="Required unless All day is checked.",
+    )
+    end_date = forms.DateField(
+        required=False,
+        label="End date",
+        input_formats=["%Y-%m-%d"],
+        widget=forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"),
+        help_text="Optional. Defaults to start date when an end time is set.",
+    )
+    end_time = forms.TimeField(
+        required=False,
+        label="End time",
+        input_formats=["%H:%M", "%H:%M:%S"],
+        widget=forms.TimeInput(attrs={"type": "time"}, format="%H:%M"),
+        help_text="Optional. If blank, profile default duration is used.",
+    )
+    all_day = forms.BooleanField(
+        required=False,
+        label="All day",
+    )
+    location = forms.CharField(
+        max_length=255,
+        required=False,
+        label="Location",
+        widget=forms.TextInput(attrs={"placeholder": "e.g. Gerätehaus Karlshuld"}),
+    )
+    google_description = forms.CharField(
+        required=False,
+        label="Description",
+        widget=forms.Textarea(
+            attrs={
+                "rows": 4,
+                "placeholder": "Optional base description (used when no profile/override text is set).",
+            }
+        ),
+    )
+    profile = forms.ModelChoiceField(
+        queryset=EventProfile.objects.all().order_by("name"),
+        required=False,
+        label="Event profile",
+        empty_label="— Auto-match by title (or none) —",
+    )
+    sync_enabled = forms.BooleanField(
+        required=False,
+        initial=True,
+        label="Sync enabled",
+        help_text="Uncheck to mark as 'Don't sync' (ignored by all syncs until re-enabled).",
+    )
+
+    def __init__(self, *args, instance: Appointment | None = None, **kwargs):
+        self.instance = instance
+        if instance is not None and "initial" not in kwargs:
+            local_tz = ZoneInfo(settings.TIME_ZONE)
+            local_start = timezone.localtime(instance.start_at, local_tz)
+            local_end = timezone.localtime(instance.end_at, local_tz) if instance.end_at else None
+            kwargs["initial"] = {
+                "title": instance.title,
+                "start_date": local_start.date(),
+                "start_time": None if instance.all_day else local_start.time().replace(second=0, microsecond=0),
+                "end_date": local_end.date() if local_end else None,
+                "end_time": None if (instance.all_day or not local_end) else local_end.time().replace(second=0, microsecond=0),
+                "all_day": instance.all_day,
+                "location": instance.location,
+                "google_description": instance.google_description,
+                "profile": instance.profile_id,
+                "sync_enabled": instance.sync_enabled,
+            }
+        super().__init__(*args, **kwargs)
+        if instance is not None:
+            self.fields["profile"].empty_label = "— No profile —"
+
+    def clean(self):
+        cleaned = super().clean()
+        start_date = cleaned.get("start_date")
+        start_time = cleaned.get("start_time")
+        end_date = cleaned.get("end_date")
+        end_time = cleaned.get("end_time")
+        all_day = bool(cleaned.get("all_day"))
+
+        if not start_date:
+            return cleaned
+
+        local_tz = ZoneInfo(settings.TIME_ZONE)
+
+        if all_day:
+            start_at = datetime.combine(start_date, time.min, tzinfo=local_tz).astimezone(dt_timezone.utc)
+            end_at = None
+            if end_date and end_date > start_date:
+                end_at = datetime.combine(end_date, time.min, tzinfo=local_tz).astimezone(dt_timezone.utc)
+            elif end_date and end_date < start_date:
+                self.add_error("end_date", "End date cannot be before start date.")
+        else:
+            if start_time is None:
+                self.add_error("start_time", "Enter a start time or check 'All day'.")
+                return cleaned
+            start_at = datetime.combine(start_date, start_time, tzinfo=local_tz).astimezone(dt_timezone.utc)
+            end_at = None
+            if end_time is not None:
+                eff_end_date = end_date or start_date
+                end_at = datetime.combine(eff_end_date, end_time, tzinfo=local_tz).astimezone(dt_timezone.utc)
+                if end_at < start_at:
+                    self.add_error("end_time", "End date/time cannot be before start date/time.")
+            elif end_date and end_date < start_date:
+                self.add_error("end_date", "End date cannot be before start date.")
+
+        cleaned["computed_start_at"] = start_at
+        cleaned["computed_end_at"] = end_at
+        return cleaned
+
+    def save(self) -> Appointment:
+        data = self.cleaned_data
+        title = data["title"].strip()
+        profile = data.get("profile")
+        if self.instance is None:
+            if profile is None:
+                for p in EventProfile.objects.all().order_by("name"):
+                    if p.matches_title(title):
+                        profile = p
+                        break
+            return Appointment.objects.create(
+                source=Appointment.SOURCE_MANUAL,
+                google_event_id=Appointment.generate_manual_event_id(),
+                title=title,
+                start_at=data["computed_start_at"],
+                end_at=data["computed_end_at"],
+                all_day=bool(data.get("all_day")),
+                location=(data.get("location") or "").strip(),
+                google_description=(data.get("google_description") or "").strip(),
+                profile=profile,
+                sync_enabled=bool(data.get("sync_enabled", True)),
+                source_status=Appointment.SOURCE_CONFIRMED,
+                missing_from_source=False,
+            )
+
+        appt = self.instance
+        appt.title = title
+        appt.start_at = data["computed_start_at"]
+        appt.end_at = data["computed_end_at"]
+        appt.all_day = bool(data.get("all_day"))
+        appt.location = (data.get("location") or "").strip()
+        appt.google_description = (data.get("google_description") or "").strip()
+        appt.profile = profile
+        appt.sync_enabled = bool(data.get("sync_enabled", True))
+        appt.save()
+        return appt
 
 
 class TargetLoginForm(forms.Form):

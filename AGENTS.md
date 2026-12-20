@@ -15,8 +15,8 @@ Instructions and shared context for AI assistants and developers working in this
 
 ## Current State
 
-- **Phase:** Working **v1 (without images)** implemented and **live-verified** for first appointment creation on both targets (`www.feuerwehr-karlshuld.de` and `www.heimat-info.de`).
-- **Next / waiting on:** See [docs/roadmap.md](docs/roadmap.md) — live verification of update/verify/delete flows, plus follow-up sanitized HARs for image uploads (`django-filer` on `www.feuerwehr-karlshuld.de`; attachment upload on `heimat-info.de`) and the `heimat-info.de` token-refresh endpoint.
+- **Phase:** **v1 complete** — live-verified appointment sync on both targets (`www.feuerwehr-karlshuld.de` and `www.heimat-info.de`), including `django-filer` / Media Picker image selection, `heimat-info.de` image attachment uploads, and the second `heimat-info.de` account (`json_api_jugend`) with push notification toggle.
+- **Next / waiting on:** Non-urgent roadmap items have been closed/deferred in [docs/roadmap.md](docs/roadmap.md).
 
 ## Key Commands
 
@@ -60,6 +60,9 @@ Read these before proposing or implementing changes:
     - Always generate migrations with `.venv/bin/python manage.py makemigrations` (CI and `test_migrations.py` enforce `makemigrations --check --dry-run`).
     - New fields must be nullable (`null=True`) or have a safe `default=...` (or be populated via `migrations.RunPython`) so `python manage.py migrate --noinput` in `entrypoint.sh` succeeds non-interactively against existing data.
     - Never modify, squash destructively, or delete already-committed migrations; always add a new sequential migration, and avoid destructive column/table drops or renames that lose live data.
+    - **Keep JSON backup export/import compatible (`syncer/backup.py`):** Every new `syncer` migration must also update `syncer/backup.py` (enforced by `test_backup_migration_guard`):
+      - If the migration renames, splits, removes, or transforms exported fields, bump `EXPORT_SCHEMA_VERSION` and add a sequential `MIGRATORS[old_version]` pure-dict upgrader so older JSON backups auto-migrate on import (in both `replace_all` and `profiles_only` modes).
+      - Update `VERIFIED_DJANGO_MIGRATION` to the new latest migration name once compatibility is verified.
 
 ## Security & Privacy Rules
 

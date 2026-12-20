@@ -62,6 +62,10 @@ class TargetAdapter(ABC):
     def check_auth(self, auth_state: dict[str, Any]) -> AuthCheckResult:
         """Verify whether the persisted auth state is still valid."""
 
+    def refresh_auth(self, auth_state: dict[str, Any]) -> LoginResult | None:
+        """Optionally refresh expired auth_state without user credentials. Return None if unsupported."""
+        return None
+
     @abstractmethod
     def create(self, auth_state: dict[str, Any], payload: SyncPayload) -> SyncResult:
         """Create a new remote appointment and return its remote_id."""

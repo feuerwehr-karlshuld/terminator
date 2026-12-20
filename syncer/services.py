@@ -1,6 +1,7 @@
 """High-level orchestration services for authentication, explicit syncing, and drift updates."""
 from __future__ import annotations
 
+import os
 import time
 from dataclasses import dataclass, field
 
@@ -111,6 +112,11 @@ def check_target_session(target: str) -> TargetSession:
         return session
 
     result = get_adapter(target).check_auth(auth_state)
+    if result.status == AuthStatus.EXPIRED:
+        refreshed = _try_refresh_auth_state(target, session, auth_state)
+        if refreshed is not None:
+            auth_state = refreshed
+            result = get_adapter(target).check_auth(auth_state)
     session.auth_status = result.status
     session.last_error = result.error
     session.token_expires_at = result.token_expires_at or session.token_expires_at
@@ -157,6 +163,42 @@ def _mark_session_expired(target: str, message: str) -> None:
     session.save(update_fields=["auth_status", "last_error", "last_verified_at", "updated_at"])
 
 
+def _try_refresh_auth_state(
+    target: str, session: TargetSession, auth_state: dict
+) -> dict | None:
+    """Attempt adapter.refresh_auth() and persist updated encrypted auth state on success."""
+    adapter = get_adapter(target)
+    refresh_fn = getattr(adapter, "refresh_auth", None)
+    if refresh_fn is None:
+        return None
+    refreshed = refresh_fn(auth_state)
+    if refreshed is None or not refreshed.ok:
+        return None
+    try:
+        encrypted = encrypt_auth_state(refreshed.auth_state)
+    except CryptoConfigError:
+        return None
+    now = timezone.now()
+    session.encrypted_auth_state = encrypted
+    session.auth_status = AuthStatus.CONNECTED
+    session.token_expires_at = refreshed.token_expires_at or session.token_expires_at
+    session.refresh_expires_at = refreshed.refresh_expires_at or session.refresh_expires_at
+    session.last_verified_at = now
+    session.last_error = ""
+    session.save(
+        update_fields=[
+            "encrypted_auth_state",
+            "auth_status",
+            "token_expires_at",
+            "refresh_expires_at",
+            "last_verified_at",
+            "last_error",
+            "updated_at",
+        ]
+    )
+    return refreshed.auth_state
+
+
 def _load_auth_state_checked(target: str) -> tuple[dict | None, str]:
     session = get_or_create_session(target)
     if not session.encrypted_auth_state:
@@ -165,6 +207,10 @@ def _load_auth_state_checked(target: str) -> tuple[dict | None, str]:
         auth_state = decrypt_auth_state(session.encrypted_auth_state)
     except CryptoConfigError as exc:
         return None, str(exc)
+    if session.is_token_expired_locally:
+        refreshed = _try_refresh_auth_state(target, session, auth_state)
+        if refreshed is not None:
+            return refreshed, ""
     return auth_state, ""
 
 
@@ -193,7 +239,7 @@ def sync_appointment_to_target(
     if (
         is_json_api_target(target)
         and (appointment.resolved_image_url or appointment.resolved_django_cms_filer_id)
-        and not appointment.resolved_image_file
+        and not appointment.has_cached_image
     ):
         is_override = appointment.has_override_image
         owner = appointment if is_override else appointment.profile
@@ -215,6 +261,17 @@ def sync_appointment_to_target(
         res = adapter.update(auth_state, state.remote_id, payload)
     else:
         res = adapter.create(auth_state, payload)
+
+    if res.auth_expired:
+        session = get_or_create_session(target)
+        refreshed = _try_refresh_auth_state(target, session, auth_state)
+        if refreshed is not None:
+            auth_state = refreshed
+            res = (
+                adapter.update(auth_state, state.remote_id, payload)
+                if state.remote_id
+                else adapter.create(auth_state, payload)
+            )
 
     state.last_checked_at = now
     if res.auth_expired:
@@ -261,6 +318,11 @@ def delete_appointment_from_target(
             return False, err, True
 
     res = get_adapter(target).delete(auth_state, state.remote_id)
+    if res.auth_expired:
+        session = get_or_create_session(target)
+        refreshed = _try_refresh_auth_state(target, session, auth_state)
+        if refreshed is not None:
+            res = get_adapter(target).delete(refreshed, state.remote_id)
     state.last_checked_at = timezone.now()
 
     if res.auth_expired:
@@ -301,6 +363,11 @@ def verify_remote_appointment(
         return False, err, True
 
     res = get_adapter(target).verify_remote(auth_state, state.remote_id)
+    if res.auth_expired:
+        session = get_or_create_session(target)
+        refreshed = _try_refresh_auth_state(target, session, auth_state)
+        if refreshed is not None:
+            res = get_adapter(target).verify_remote(refreshed, state.remote_id)
     state.last_checked_at = timezone.now()
     if res.auth_expired:
         _mark_session_expired(target, res.error or "Session expired.")
@@ -510,3 +577,61 @@ def delete_appointments_batch(
                         return summary
 
     return summary
+
+
+def apply_auto_match_rules_to_unassigned() -> tuple[int, int]:
+    """
+    Apply existing EventProfile auto-match rules (and series defaults) to unassigned appointments.
+    Returns (matched_count, drift_updated_count).
+    """
+    profiles = list(EventProfile.objects.all().order_by("name"))
+    series_defaults: dict[str, EventProfile] = {}
+    for prof in profiles:
+        if prof.is_default_for_series:
+            for uid in (
+                Appointment.objects.filter(profile=prof)
+                .exclude(recurring_event_id="")
+                .values_list("recurring_event_id", flat=True)
+                .distinct()
+            ):
+                series_defaults.setdefault(uid, prof)
+
+    matched = 0
+    drift_changed = 0
+    unassigned = list(Appointment.objects.filter(profile__isnull=True))
+    for appt in unassigned:
+        chosen = None
+        if appt.recurring_event_id and appt.recurring_event_id in series_defaults:
+            chosen = series_defaults[appt.recurring_event_id]
+        else:
+            for prof in profiles:
+                if prof.matches_title(appt.title):
+                    chosen = prof
+                    break
+        if chosen is not None:
+            appt.profile = chosen
+            appt.save(update_fields=["profile", "updated_at"])
+            matched += 1
+            drift_changed += update_drift_states(appt)
+    return matched, drift_changed
+
+
+def dismiss_pending_delete(appointments: list[Appointment]) -> tuple[int, int]:
+    """
+    Clear PENDING_DELETE flags on TargetSyncState rows that have no remote_id
+    (or reset them to PENDING). Returns (cleared_states, skipped_with_remote_id).
+    """
+    cleared = 0
+    skipped_remote = 0
+    for appt in appointments:
+        for st in TargetSyncState.objects.filter(
+            appointment=appt, status=SyncStatus.PENDING_DELETE
+        ):
+            if st.remote_id:
+                skipped_remote += 1
+                continue
+            st.status = SyncStatus.PENDING
+            st.last_error = ""
+            st.save(update_fields=["status", "last_error"])
+            cleared += 1
+    return cleared, skipped_remote

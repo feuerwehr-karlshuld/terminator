@@ -33,6 +33,7 @@
       <a href="{% url 'appointments_list' %}" class="{% if active_nav == 'appointments' %}active{% endif %}">Appointments</a>
       <a href="{% url 'profiles_list' %}" class="{% if active_nav == 'profiles' %}active{% endif %}">Event Profiles</a>
       <a href="{% url 'connections' %}" class="{% if active_nav == 'connections' %}active{% endif %}">Connections</a>
+      <a href="{% url 'data_management' %}" class="{% if active_nav == 'data' %}active{% endif %}">Export / Import</a>
       {% if user.is_staff %}
       <a href="/django-admin/">Admin</a>
       {% endif %}

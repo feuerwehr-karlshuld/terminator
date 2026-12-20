@@ -5,7 +5,7 @@ A lean, self-hosted Django + SQLite web application that treats **Google Calenda
 1. **Target 1 (`django_cms`):** `www.feuerwehr-karlshuld.de` (Django CMS admin HTML form `POST`).
 2. **Target 2 (`json_api`):** `www.heimat-info.de` (REST/JSON HTTP API with JWT auth).
 
-> **Status:** Working **v1 (without images)** verified live with first appointment creation succeeding on **both** target websites. Only appointments **created by `terminator` itself** are tracked and managed. See [docs/roadmap.md](docs/roadmap.md) for completed features and upcoming enhancements.
+> **Status:** **v1 complete** — live-verified appointment sync to both target websites, including `django-filer` / Media Picker image selection, `heimat-info.de` image uploads, and `Jugendfeuerwehr` target + push notification support. Only appointments **created by `terminator` itself** are tracked and managed. See [docs/roadmap.md](docs/roadmap.md) for the full feature list and deferred items.
 
 ## Key Capabilities
 
@@ -43,7 +43,10 @@ cp .env.example .env
 ```bash
 .venv/bin/python manage.py refresh_calendar   # Poll Google Calendar .ics into SQLite only
 .venv/bin/python manage.py sync_pending       # Explicitly sync eligible pending/out-of-sync items
+.venv/bin/python manage.py backup_db          # Consistent online SQLite backup under DATA_DIR/backups/
 ```
+
+To keep the calendar list fresh automatically without ever pushing to targets, you can schedule `refresh_calendar` via host cron / systemd timer (e.g. `0 */2 * * * podman exec terminator python manage.py refresh_calendar`) or Windows Task Scheduler.
 
 ## Container Build & Run (Podman / Docker)
 
@@ -123,8 +126,4 @@ To build the installer locally on Windows (requires Inno Setup 6 and Python 3.12
 
 ## Next Steps
 
-See the full prioritized list in [docs/roadmap.md](docs/roadmap.md). Near-term priorities:
-
-1. Live smoke-test **update**, **verify remote**, and **delete** actions on both targets.
-2. Capture follow-up HARs for **image uploads** (`django-filer` on `www.feuerwehr-karlshuld.de`, attachment upload on `heimat-info.de`) and the `heimat-info.de` **token refresh** endpoint (see [docs/target-integrations.md](docs/target-integrations.md#4-follow-up-har-captures-needed)).
-3. Implement `ProfileImage` upload/sync and automatic `heimat-info.de` token refresh.
+Version 1 is feature-complete for current needs, and non-urgent roadmap items have been closed/deferred in [docs/roadmap.md](docs/roadmap.md).

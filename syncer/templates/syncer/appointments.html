@@ -7,6 +7,7 @@
     <p class="subtitle">Google Calendar is the source of truth. Nothing is pushed live until you click Sync.</p>
   </div>
   <div class="actions-row">
+    <a href="{% url 'appointment_create' %}" class="btn btn-accent">+ New appointment</a>
     <form method="post" action="{% url 'refresh_calendar' %}">
       {% csrf_token %}
       <button type="submit" class="btn">Refresh Google Calendar</button>
@@ -21,8 +22,8 @@
 <div class="conn-bar">
   <span class="muted">Connections:</span>
   {% for session in sessions %}
-  <a href="{% url 'connections' %}" class="badge badge-{{ session.auth_status }}">
-    {{ session.get_target_display }}: {{ session.get_auth_status_display }}
+  <a href="{% url 'connections' %}" class="badge badge-{{ session.effective_auth_status }}"{% if session.token_expiry_hint %} title="{{ session.token_expiry_hint }}"{% endif %}>
+    {{ session.get_target_display }}: {{ session.effective_auth_status_display }}{% if session.token_expiry_hint and session.effective_auth_status == 'connected' %} ({{ session.token_expiry_hint }}){% endif %}
   </a>
   {% endfor %}
 </div>
@@ -37,25 +38,39 @@
 
 <div class="filter-bar">
   <div class="pills">
-    <a class="pill {% if filter_name == 'upcoming' %}active{% endif %}" href="?filter=upcoming{% if query %}&q={{ query|urlencode }}{% endif %}">Upcoming</a>
-    <a class="pill {% if filter_name == 'out_of_sync' %}active{% endif %}" href="?filter=out_of_sync{% if query %}&q={{ query|urlencode }}{% endif %}">Needs sync</a>
-    <a class="pill {% if filter_name == 'errors' %}active{% endif %}" href="?filter=errors{% if query %}&q={{ query|urlencode }}{% endif %}">Errors</a>
-    <a class="pill {% if filter_name == 'pending_delete' %}active{% endif %}" href="?filter=pending_delete{% if query %}&q={{ query|urlencode }}{% endif %}">Pending delete</a>
-    <a class="pill {% if filter_name == 'dont_sync' %}active{% endif %}" href="?filter=dont_sync{% if query %}&q={{ query|urlencode }}{% endif %}">Don't sync</a>
-    <a class="pill {% if filter_name == 'all' %}active{% endif %}" href="?filter=all{% if query %}&q={{ query|urlencode }}{% endif %}">All</a>
+    <a class="pill {% if filter_name == 'upcoming' %}active{% endif %}" href="?filter=upcoming{% if profile_filter %}&profile={{ profile_filter|urlencode }}{% endif %}{% if query %}&q={{ query|urlencode }}{% endif %}">Upcoming</a>
+    <a class="pill {% if filter_name == 'out_of_sync' %}active{% endif %}" href="?filter=out_of_sync{% if profile_filter %}&profile={{ profile_filter|urlencode }}{% endif %}{% if query %}&q={{ query|urlencode }}{% endif %}">Needs sync</a>
+    <a class="pill {% if filter_name == 'no_profile' %}active{% endif %}" href="?filter=no_profile{% if query %}&q={{ query|urlencode }}{% endif %}">No profile</a>
+    <a class="pill {% if filter_name == 'errors' %}active{% endif %}" href="?filter=errors{% if profile_filter %}&profile={{ profile_filter|urlencode }}{% endif %}{% if query %}&q={{ query|urlencode }}{% endif %}">Errors</a>
+    <a class="pill {% if filter_name == 'pending_delete' %}active{% endif %}" href="?filter=pending_delete{% if profile_filter %}&profile={{ profile_filter|urlencode }}{% endif %}{% if query %}&q={{ query|urlencode }}{% endif %}">Pending delete</a>
+    <a class="pill {% if filter_name == 'dont_sync' %}active{% endif %}" href="?filter=dont_sync{% if profile_filter %}&profile={{ profile_filter|urlencode }}{% endif %}{% if query %}&q={{ query|urlencode }}{% endif %}">Don't sync</a>
+    <a class="pill {% if filter_name == 'all' %}active{% endif %}" href="?filter=all{% if profile_filter %}&profile={{ profile_filter|urlencode }}{% endif %}{% if query %}&q={{ query|urlencode }}{% endif %}">All</a>
   </div>
   <form method="get" class="actions-row">
     <input type="hidden" name="filter" value="{{ filter_name }}">
+    <select name="profile" class="search-input" style="min-width:150px;">
+      <option value="">All profiles</option>
+      {% for p in profiles %}
+      <option value="{{ p.pk }}"{% if profile_filter == p.pk|stringformat:"s" %} selected{% endif %}>{{ p.name }}</option>
+      {% endfor %}
+    </select>
     <input type="search" name="q" value="{{ query }}" placeholder="Search title, location, profile…" class="search-input">
     <button type="submit" class="btn btn-sm">Filter</button>
   </form>
 </div>
+
+{% if truncated %}
+<div class="alert alert-warning" style="margin-bottom:12px;">
+  Showing the first 500 of {{ total_matching }} matching appointments. Narrow your filter or search query to see later dates.
+</div>
+{% endif %}
 
 {% if rows %}
 <form method="post" action="{% url 'bulk_action' %}">
   {% csrf_token %}
   <input type="hidden" name="next" value="{{ request.get_full_path }}">
   <div class="bulk-bar">
+    <span class="muted small" id="selected-count-label">0 selected</span>
     <select name="profile_id" class="search-input" style="min-width:190px;">
       <option value="">— Clear profile —</option>
       {% for p in profiles %}
@@ -66,6 +81,7 @@
     <button type="submit" name="action" value="sync_selected" class="btn btn-sm btn-accent">Sync selected</button>
     <button type="submit" name="action" value="disable_sync" class="btn btn-sm">Mark don't sync</button>
     <button type="submit" name="action" value="enable_sync" class="btn btn-sm">Enable sync</button>
+    <button type="submit" name="action" value="dismiss_pending_delete" class="btn btn-sm">Dismiss pending delete</button>
     <button type="submit" name="action" value="delete_selected" class="btn btn-sm btn-danger" onclick="return confirm('Delete selected appointments from all connected target websites?');">Delete selected from targets</button>
   </div>
 
@@ -101,6 +117,9 @@
         <td>
           <div>
             <a href="{% url 'appointment_detail' appt.pk %}"><strong>{{ appt.title }}</strong></a>
+            {% if appt.is_manual %}
+            <span class="badge badge-pending">Manual</span>
+            {% endif %}
             {% if appt.source_status == "cancelled" or appt.missing_from_source %}
             <span class="badge badge-cancelled">{% if appt.missing_from_source %}Missing{% else %}Cancelled{% endif %}</span>
             {% endif %}
@@ -122,7 +141,15 @@
         {% with tc=row.cms_cell %}
         <td>
           <span class="badge badge-{{ tc.status }}"{% if tc.last_error %} title="{{ tc.last_error }}"{% endif %}>{{ tc.status_label }}</span>
-          {% if tc.remote_id %}<div class="muted small">ID: {{ tc.remote_id|truncatechars:14 }}</div>{% endif %}
+          {% if tc.remote_id %}
+          <div class="muted small">
+            {% if tc.remote_url %}
+            <a href="{{ tc.remote_url }}" target="_blank" rel="noopener">ID: {{ tc.remote_id|truncatechars:14 }} &#8599;</a>
+            {% else %}
+            ID: {{ tc.remote_id|truncatechars:14 }}
+            {% endif %}
+          </div>
+          {% endif %}
           {% if tc.last_synced_at %}<div class="muted small">{{ tc.last_synced_at|date:"d.m. H:i" }}</div>{% endif %}
         </td>
         {% endwith %}
@@ -142,7 +169,13 @@
         {% endwith %}
         {% endif %}
         <td style="white-space:nowrap;">
-          <button type="submit" form="sync-form-{{ appt.pk }}" class="btn btn-sm btn-primary"{% if not appt.sync_enabled %} disabled{% endif %}>Sync</button>
+          <button type="submit" form="sync-form-{{ appt.pk }}" class="btn btn-sm btn-primary"{% if not appt.sync_enabled or row.is_pending_delete %} disabled{% endif %}>Sync</button>
+          {% if row.cms_cell %}
+          <button type="submit" form="sync-cms-{{ appt.pk }}" class="btn btn-sm" title="Sync only to Feuerwehr Karlshuld (Django CMS)"{% if not appt.sync_enabled or row.cms_cell.status == 'pending_delete' %} disabled{% endif %}>CMS</button>
+          {% endif %}
+          {% if row.heimat_cell %}
+          <button type="submit" form="sync-heimat-{{ appt.pk }}" class="btn btn-sm" title="Sync only to heimat-info.de ({{ row.heimat_cell.account_label }})"{% if not appt.sync_enabled or row.heimat_cell.status == 'pending_delete' %} disabled{% endif %}>Heimat</button>
+          {% endif %}
           <a href="{% url 'appointment_detail' appt.pk %}" class="btn btn-sm">Details</a>
         </td>
       </tr>
@@ -157,6 +190,20 @@
   {% csrf_token %}
   <input type="hidden" name="next" value="{{ request.get_full_path }}">
 </form>
+{% if row.cms_cell %}
+<form id="sync-cms-{{ row.appointment.pk }}" method="post" action="{% url 'sync_single' row.appointment.pk %}" style="display:none;">
+  {% csrf_token %}
+  <input type="hidden" name="target" value="{{ row.cms_cell.target }}">
+  <input type="hidden" name="next" value="{{ request.get_full_path }}">
+</form>
+{% endif %}
+{% if row.heimat_cell %}
+<form id="sync-heimat-{{ row.appointment.pk }}" method="post" action="{% url 'sync_single' row.appointment.pk %}" style="display:none;">
+  {% csrf_token %}
+  <input type="hidden" name="target" value="{{ row.heimat_cell.target }}">
+  <input type="hidden" name="next" value="{{ request.get_full_path }}">
+</form>
+{% endif %}
 {% endfor %}
 
 {% else %}
@@ -167,12 +214,44 @@
 <script>
   document.addEventListener("DOMContentLoaded", function() {
     const selectAll = document.getElementById("select-all-appts");
-    if (!selectAll) return;
-    selectAll.addEventListener("change", function() {
-      document.querySelectorAll('input[name="appointment_ids"]').forEach(function(cb) {
-        cb.checked = selectAll.checked;
+    const countLabel = document.getElementById("selected-count-label");
+    const boxes = Array.from(document.querySelectorAll('input[name="appointment_ids"]'));
+    let lastChecked = null;
+
+    function updateCount() {
+      const checkedCount = boxes.filter(function(cb) { return cb.checked; }).length;
+      if (countLabel) {
+        countLabel.textContent = checkedCount + " selected";
+      }
+      if (selectAll && boxes.length > 0) {
+        selectAll.checked = checkedCount === boxes.length;
+      }
+    }
+
+    if (selectAll) {
+      selectAll.addEventListener("change", function() {
+        boxes.forEach(function(cb) { cb.checked = selectAll.checked; });
+        updateCount();
+      });
+    }
+
+    boxes.forEach(function(cb) {
+      cb.addEventListener("click", function(ev) {
+        if (ev.shiftKey && lastChecked && lastChecked !== cb) {
+          const start = boxes.indexOf(lastChecked);
+          const end = boxes.indexOf(cb);
+          const low = Math.min(start, end);
+          const high = Math.max(start, end);
+          for (let i = low; i <= high; i++) {
+            boxes[i].checked = cb.checked;
+          }
+        }
+        lastChecked = cb;
+        updateCount();
       });
     });
+
+    updateCount();
   });
 </script>
 {% endblock %}

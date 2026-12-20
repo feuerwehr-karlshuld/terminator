@@ -1,6 +1,8 @@
 """Database models for terminator."""
 from __future__ import annotations
 
+import os
+import uuid
 from datetime import datetime, timedelta, timezone as dt_timezone
 
 from django.conf import settings
@@ -135,6 +137,15 @@ class EventProfile(models.Model):
         raw = (self.target_meta or {}).get("django_cms_pool", [])
         return [str(v) for v in raw]
 
+    @property
+    def has_cached_image(self) -> bool:
+        if not self.image_file:
+            return False
+        try:
+            return os.path.isfile(self.image_file.path)
+        except (ValueError, OSError):
+            return False
+
     def matches_title(self, title: str) -> bool:
         pattern = (self.match_pattern or "").strip().casefold()
         if not pattern or self.match_mode == MatchMode.NONE:
@@ -152,6 +163,13 @@ class EventProfile(models.Model):
 class Appointment(models.Model):
     """Single appointment occurrence imported from Google Calendar."""
 
+    SOURCE_GCAL = "gcal"
+    SOURCE_MANUAL = "manual"
+    SOURCE_CHOICES = [
+        (SOURCE_GCAL, "Google Calendar"),
+        (SOURCE_MANUAL, "Manual"),
+    ]
+
     SOURCE_CONFIRMED = "confirmed"
     SOURCE_CANCELLED = "cancelled"
     SOURCE_STATUS_CHOICES = [
@@ -159,6 +177,9 @@ class Appointment(models.Model):
         (SOURCE_CANCELLED, "Cancelled"),
     ]
 
+    source = models.CharField(
+        max_length=16, choices=SOURCE_CHOICES, default=SOURCE_GCAL, db_index=True
+    )
     google_event_id = models.CharField(max_length=255, unique=True)
     recurring_event_id = models.CharField(max_length=255, blank=True, db_index=True)
     profile = models.ForeignKey(
@@ -248,6 +269,14 @@ class Appointment(models.Model):
 
     def __str__(self) -> str:
         return f"{self.title} ({timezone.localtime(self.start_at):%Y-%m-%d %H:%M})"
+
+    @staticmethod
+    def generate_manual_event_id() -> str:
+        return f"manual-{uuid.uuid4().hex}"
+
+    @property
+    def is_manual(self) -> bool:
+        return self.source == self.SOURCE_MANUAL
 
     @property
     def resolved_title(self) -> str:
@@ -356,6 +385,16 @@ class Appointment(models.Model):
         return ""
 
     @property
+    def has_cached_image(self) -> bool:
+        f = self.resolved_image_file
+        if not f:
+            return False
+        try:
+            return os.path.isfile(f.path)
+        except (ValueError, OSError):
+            return False
+
+    @property
     def resolved_heimat_info_target(self) -> str:
         if self.override_heimat_info_target in (
             TargetChoice.JSON_API,
@@ -444,6 +483,15 @@ class TargetSyncState(models.Model):
     def __str__(self) -> str:
         return f"{self.appointment_id}:{self.target}={self.status}"
 
+    @property
+    def remote_url(self) -> str:
+        if not self.remote_id:
+            return ""
+        if self.target == TargetChoice.DJANGO_CMS:
+            base = settings.TARGET_DJANGO_CMS_BASE_URL.rstrip("/")
+            return f"{base}/admin/calendar/termin/{self.remote_id}/change/"
+        return ""
+
 
 class TargetSession(models.Model):
     """Encrypted pass-through auth state for a target website (never stores passwords)."""
@@ -464,3 +512,35 @@ class TargetSession(models.Model):
 
     def __str__(self) -> str:
         return f"{self.target} ({self.auth_status})"
+
+    @property
+    def is_token_expired_locally(self) -> bool:
+        return bool(
+            self.token_expires_at and timezone.now() >= self.token_expires_at
+        )
+
+    @property
+    def effective_auth_status(self) -> str:
+        if self.auth_status == AuthStatus.CONNECTED and self.is_token_expired_locally:
+            return AuthStatus.EXPIRED
+        return self.auth_status
+
+    @property
+    def effective_auth_status_display(self) -> str:
+        if self.auth_status == AuthStatus.CONNECTED and self.is_token_expired_locally:
+            return "Token expired"
+        return self.get_auth_status_display()
+
+    @property
+    def token_expiry_hint(self) -> str:
+        if self.auth_status != AuthStatus.CONNECTED or not self.token_expires_at:
+            return ""
+        delta_seconds = int((self.token_expires_at - timezone.now()).total_seconds())
+        if delta_seconds <= 0:
+            return "Access token expired"
+        minutes = max(1, delta_seconds // 60)
+        if minutes >= 60:
+            hours = minutes // 60
+            rem = minutes % 60
+            return f"Expires in {hours}h {rem}m" if rem else f"Expires in {hours}h"
+        return f"Expires in {minutes}m"

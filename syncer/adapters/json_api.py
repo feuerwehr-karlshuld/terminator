@@ -64,6 +64,7 @@ class JsonApiAdapter(TargetAdapter):
         organization_id: str | None = None,
         disable_push: bool | None = None,
         send_to_newspaper: bool | None = None,
+        refresh_path: str | None = None,
         timeout: int | None = None,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
@@ -92,6 +93,11 @@ class JsonApiAdapter(TargetAdapter):
             if send_to_newspaper is not None
             else settings.TARGET_JSON_API_SEND_TO_NEWSPAPER
         )
+        self.refresh_path = (
+            refresh_path
+            if refresh_path is not None
+            else settings.TARGET_JSON_API_REFRESH_PATH
+        ).strip()
         self.timeout = timeout if timeout is not None else settings.HTTP_TIMEOUT_SECONDS
         self.transport = transport
 
@@ -283,6 +289,67 @@ class JsonApiAdapter(TargetAdapter):
             account_label=username[:160],
             token_expires_at=token_exp,
             refresh_expires_at=refresh_exp,
+        )
+
+    def refresh_auth(self, auth_state: dict[str, Any]) -> LoginResult | None:
+        """Refresh an expired accessToken using the stored refreshToken when TARGET_JSON_API_REFRESH_PATH is configured."""
+        if not self.refresh_path:
+            return None
+        refresh_token = (auth_state or {}).get("refreshToken", "")
+        if not refresh_token:
+            return LoginResult(ok=False, error="No refresh token available.")
+        refresh_exp = _parse_iso_utc(auth_state.get("refreshTokenValidUntil"))
+        if refresh_exp is not None and refresh_exp <= timezone.now():
+            return LoginResult(ok=False, error="Refresh token expired; sign in again.")
+
+        path = self.refresh_path if self.refresh_path.startswith("/") else f"/{self.refresh_path}"
+        try:
+            with self._make_client() as client:
+                resp = client.post(
+                    path,
+                    json={
+                        "refreshToken": refresh_token,
+                        "accessToken": auth_state.get("accessToken", ""),
+                    },
+                )
+        except httpx.HTTPError as exc:
+            return LoginResult(ok=False, error=f"Network error refreshing token: {exc}")
+
+        if resp.status_code in (401, 403):
+            return LoginResult(
+                ok=False,
+                error="Refresh token rejected (HTTP 401/403); sign in again.",
+            )
+        if resp.status_code >= 400:
+            return LoginResult(
+                ok=False,
+                error=f"Token refresh failed (HTTP {resp.status_code}): {redact_text(resp.text[:300])}",
+            )
+        try:
+            data = resp.json()
+        except ValueError:
+            return LoginResult(ok=False, error="Token refresh returned invalid JSON.")
+
+        new_access = data.get("accessToken", "")
+        if not new_access:
+            return LoginResult(ok=False, error="Token refresh succeeded but returned no accessToken.")
+        new_refresh = data.get("refreshToken") or refresh_token
+        new_refresh_valid_until = (
+            data.get("refreshTokenValidUntil") or auth_state.get("refreshTokenValidUntil")
+        )
+        token_exp = _decode_jwt_exp(new_access)
+        new_refresh_exp = _parse_iso_utc(new_refresh_valid_until)
+        new_state = {
+            **auth_state,
+            "accessToken": new_access,
+            "refreshToken": new_refresh,
+            "refreshTokenValidUntil": new_refresh_valid_until,
+        }
+        return LoginResult(
+            ok=True,
+            auth_state=new_state,
+            token_expires_at=token_exp,
+            refresh_expires_at=new_refresh_exp,
         )
 
     def check_auth(self, auth_state: dict[str, Any]) -> AuthCheckResult:
