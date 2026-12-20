@@ -4,7 +4,7 @@ from datetime import timedelta
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
@@ -220,6 +220,7 @@ class ManualAppointmentTests(TestCase):
             SyncStatus.SYNCED,
         )
 
+    @override_settings(COOKIE_ENCRYPTION_KEY="MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=")
     def test_sync_and_backup_preserve_manual_source(self):
         manual = Appointment.objects.create(
             source=Appointment.SOURCE_MANUAL,

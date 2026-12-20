@@ -64,12 +64,21 @@ a:hover {
   align-items: center;
   gap: 8px;
 }
-.brand-dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: #ef4444;
+.brand-icon {
+  font-size: 16px;
+  line-height: 1;
   display: inline-block;
+}
+.brand-version {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: #94a3b8;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  padding: 1px 7px;
+  border-radius: 999px;
+  line-height: 1.4;
 }
 
 .nav {
