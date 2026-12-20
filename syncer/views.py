@@ -54,6 +54,7 @@ from .services import (
     sign_out_target,
     sync_appointment_to_target,
     sync_appointments_batch,
+    verify_appointments_batch,
     verify_remote_appointment,
 )
 
@@ -150,15 +151,23 @@ def appointments_list(request):
 
     qs = Appointment.objects.select_related("profile").prefetch_related("sync_states")
     upcoming_qs = qs.filter(start_at__gte=window_start_utc)
-    needs_sync_qs = (
-        upcoming_qs.filter(sync_enabled=True)
-        .filter(
-            Q(sync_states__status=SyncStatus.OUT_OF_SYNC)
-            | Q(sync_states__isnull=True)
-            | Q(sync_states__status=SyncStatus.PENDING)
+    needs_sync_ids = [
+        appt.pk
+        for appt in upcoming_qs.filter(
+            sync_enabled=True,
+            missing_from_source=False,
+            source_status=Appointment.SOURCE_CONFIRMED,
         )
-        .distinct()
-    )
+        .select_related("profile")
+        .prefetch_related("sync_states")
+        if any(
+            (st := next((s for s in appt.sync_states.all() if s.target == t), None))
+            is None
+            or st.status not in (SyncStatus.SYNCED, SyncStatus.PENDING_DELETE)
+            for t in appt.active_targets(targets)
+        )
+    ]
+    needs_sync_qs = upcoming_qs.filter(pk__in=needs_sync_ids)
 
     if filter_name == "all":
         filtered_qs = qs
@@ -675,6 +684,64 @@ def sync_all_view(request):
     return redirect("appointments_list")
 
 
+def _flash_verify_summary(request, summary) -> None:
+    if summary.verified:
+        messages.success(
+            request, f"Verified {summary.verified} remote appointment(s) exist."
+        )
+    if summary.missing:
+        messages.warning(
+            request,
+            f"{summary.missing} remote appointment(s) were not found and were marked Out of sync for re-sync.",
+        )
+    if summary.failed:
+        messages.error(request, f"{summary.failed} remote check(s) failed.")
+    if summary.aborted_targets:
+        labels = ", ".join(TargetChoice(t).label for t in summary.aborted_targets)
+        messages.warning(
+            request,
+            f"Skipped/aborted check due to authentication on: {labels}. Sign in on Connections.",
+        )
+    for err in summary.errors[:5]:
+        messages.error(request, err)
+    if (
+        not summary.verified
+        and not summary.missing
+        and not summary.failed
+        and not summary.aborted_targets
+    ):
+        messages.info(request, "No tracked remote appointments found to check.")
+
+
+@login_required
+@require_POST
+def check_remote_all_view(request):
+    window_start_utc = _window_start_utc()
+    appointments = list(
+        Appointment.objects.filter(start_at__gte=window_start_utc)
+        .order_by("start_at", "title")
+    )
+    raw_target = request.POST.get("target", "").strip()
+    all_enabled = enabled_targets()
+    if raw_target == "heimat":
+        target_list = [
+            t
+            for t in all_enabled
+            if t in (TargetChoice.JSON_API, TargetChoice.JSON_API_JUGEND)
+        ]
+    elif raw_target in all_enabled:
+        target_list = [raw_target]
+    elif raw_target:
+        messages.error(request, "Invalid or disabled target.")
+        return redirect("appointments_list")
+    else:
+        target_list = all_enabled
+
+    summary = verify_appointments_batch(appointments, targets=target_list)
+    _flash_verify_summary(request, summary)
+    return redirect(_safe_next_url(request, reverse("appointments_list")))
+
+
 @login_required
 @require_POST
 def bulk_action_view(request):
@@ -753,6 +820,9 @@ def bulk_action_view(request):
             )
         if not cleared and not skipped_remote:
             messages.info(request, "No pending-delete states found on selected appointments.")
+    elif action == "check_selected":
+        summary = verify_appointments_batch(appointments)
+        _flash_verify_summary(request, summary)
     elif action == "delete_selected":
         summary = delete_appointments_batch(appointments)
         if summary.deleted:

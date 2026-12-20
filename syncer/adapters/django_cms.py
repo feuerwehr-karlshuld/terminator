@@ -509,7 +509,7 @@ class DjangoCmsAdapter(TargetAdapter):
                     )
                 if resp.status_code == 200:
                     return RemoteCheckResult(exists=True)
-                if resp.status_code == 404:
+                if resp.status_code in (301, 302, 303, 404):
                     return RemoteCheckResult(exists=False)
                 return RemoteCheckResult(
                     exists=None, error=f"Unexpected HTTP {resp.status_code}."

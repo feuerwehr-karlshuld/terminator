@@ -171,6 +171,28 @@ class DjangoCmsAdapterTests(TestCase):
         self.assertFalse(res.ok)
         self.assertIn("CAPTCHA", res.error)
 
+    def test_verify_remote_handles_missing_302_404_and_auth_redirect(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/admin/termine/termin/10/change/":
+                return httpx.Response(302, headers={"location": "/admin/"})
+            if request.url.path == "/admin/termine/termin/11/change/":
+                return httpx.Response(404)
+            if request.url.path == "/admin/termine/termin/12/change/":
+                return httpx.Response(302, headers={"location": "/admin/login/?next=/admin/"})
+            return httpx.Response(200, text=TERMIN_CHANGE_HTML)
+
+        adapter = DjangoCmsAdapter(
+            base_url="https://cms.example.test",
+            transport=httpx.MockTransport(handler),
+        )
+        auth = {"cookies": [{"name": "sessionid", "value": "x", "domain": "cms.example.test", "path": "/"}]}
+        self.assertIs(adapter.verify_remote(auth, "10").exists, False)
+        self.assertIs(adapter.verify_remote(auth, "11").exists, False)
+        r_exp = adapter.verify_remote(auth, "12")
+        self.assertIsNone(r_exp.exists)
+        self.assertTrue(r_exp.auth_expired)
+        self.assertIs(adapter.verify_remote(auth, "13").exists, True)
+
 
 class JsonApiAdapterTests(TestCase):
     def setUp(self):
@@ -320,3 +342,27 @@ class JsonApiAdapterTests(TestCase):
         )
         self.assertTrue(res_update.ok)
         self.assertEqual(queries[1], ("PUT", {"sendToNewspaperResponsible": "false", "disablePushNotifications": "true"}))
+
+    def test_verify_remote_existence_and_missing(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/posts/exists-1":
+                return httpx.Response(200, json={"id": "exists-1"})
+            if request.url.path == "/posts/missing-404":
+                return httpx.Response(404)
+            if request.url.path == "/posts/missing-204":
+                return httpx.Response(204)
+            if request.url.path == "/posts/expired-401":
+                return httpx.Response(401)
+            return httpx.Response(500)
+
+        adapter = JsonApiAdapter(
+            base_url="https://api.example.test",
+            transport=httpx.MockTransport(handler),
+        )
+        auth = {"accessToken": "tok"}
+        self.assertIs(adapter.verify_remote(auth, "exists-1").exists, True)
+        self.assertIs(adapter.verify_remote(auth, "missing-404").exists, False)
+        self.assertIs(adapter.verify_remote(auth, "missing-204").exists, False)
+        r_exp = adapter.verify_remote(auth, "expired-401")
+        self.assertIsNone(r_exp.exists)
+        self.assertTrue(r_exp.auth_expired)

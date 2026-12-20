@@ -23,6 +23,8 @@ Each target implements a small adapter class encapsulating all site-specific HTT
   - Updates an existing remote entry (preserving fields not owned by `terminator`).
 - `delete(remote_id) -> SyncResult`
   - Deletes a remote entry (only invoked on explicit user confirmation).
+- `verify_remote(auth_state, remote_id) -> RemoteCheckResult`
+  - Fetches a `terminator`-created remote entry to confirm existence (without comparing contents); returns `exists=True`, `exists=False`, or `exists=None` with `auth_expired`/`error`.
 
 *Saving on either target publishes immediately; `terminator` therefore calls `create` / `update` / `delete` only on explicit user triggers.*
 
@@ -45,7 +47,7 @@ Classic server-rendered **Django Admin** (Django CMS + **`django-filer`** + **CK
 - **Endpoints:**
   - **List:** `GET /admin/termine/termin/` (HTML table)
   - **Create:** `GET /admin/termine/termin/add/` + `POST /admin/termine/termin/add/` (`application/x-www-form-urlencoded`)
-  - **Read / Edit form:** `GET /admin/termine/termin/<id>/change/`
+  - **Read / Edit form / Existence check:** `GET /admin/termine/termin/<id>/change/` (verified via `open-the-create-new-appointment-without-images.hal`; `200` confirms existence, non-login `302` redirect or `404` indicates missing).
   - **Update:** `POST /admin/termine/termin/<id>/change/`
   - **Delete:** `GET /admin/termine/termin/<id>/delete/` + `POST /admin/termine/termin/<id>/delete/` with `csrfmiddlewaretoken` and `post=yes`
   - **Success detection:** `302` redirect (typically to `/admin/termine/termin/` when submitting `_save=Sichern`). `200 OK` indicates validation failure (`.errorlist` / `.errornote`).
@@ -120,7 +122,7 @@ Single-page web app on `https://www.heimat-info.de` calling a REST/JSON backend 
   - **List posts/events:** `GET /organizations/<organizationId>/posts?pageIndex=0&pageSize=10&postType=Default&postType=Rss`
     - Also supports filter query params: `categoryId`, `createdOnFrom`, `createdOnTo`, `eventStartMax`, `eventStartMin`, `excludeCategoryIds`, `searchphrase`, `status`.
     - Returns JSON array of post objects.
-  - **Read single post:** `GET /posts/<id>` → `200` JSON object.
+  - **Read single post / Existence check:** `GET /posts/<id>` → `200` JSON object (verified via `load-the-new-appointment-without-images.hal`; `404`, `204`, or empty/`null` response indicates missing).
   - **Create event:** `POST /posts/?sendToNewspaperResponsible=false&disablePushNotifications=<bool>` (`application/json`) → `200` JSON object.
     - Verified via `jugend-with-push.hal` (`disablePushNotifications=false`, push ON) and `jugend-without-push.hal` (`disablePushNotifications=true`, push OFF). `terminator` defaults to push OFF (`disablePushNotifications=true`), configurable per `EventProfile` and per `Appointment`.
     - Client supplies a generated UUID `id`!

@@ -143,7 +143,8 @@ Google push webhooks are intentionally skipped—they require public HTTPS and 7
 - **Safe deletions:** If an appointment disappears from Google Calendar or is cancelled, flag its synced targets as `pending_delete` for manual confirmation rather than silently deleting live entries.
 - **Sequential target calls:** Sync items sequentially with a small configurable delay to avoid overloading the target websites or triggering CSRF/rate-limit issues.
 - **Dry-run / preview:** Support rendering/logging the exact outgoing payload (redacted of cookies/tokens) to simplify adapter debugging and target upgrades.
-- **Auth pre-flight & early abort:** Call `check_auth()` before batch syncs. On `401`, `403`, or redirect to `/login/`, abort immediately, mark `TargetSession` as `expired`, and prompt the user to sign in again.
+- **Auth pre-flight & early abort:** Call `check_auth()` before batch syncs. On `401`, `403`, or redirect to `/login/`, abort that target immediately, mark `TargetSession` as `expired`, and mark any eligible appointments that needed syncing to that target as `error` (so partial failures across targets never leave failed appointments looking "in sync").
+- **Remote existence check:** Verify `terminator`-created `remote_id`s per target (`Check` in column headers, `Check remote`, `Check selected`, or `Verify remote` on detail) by fetching the remote record without comparing contents; if missing (`404`, `204`, or Django Admin `302` redirect), clear `remote_id` / `last_synced_hash` and mark `out_of_sync` for re-sync.
 
 ## 7. Web UI Surface
 
@@ -152,7 +153,7 @@ Three focused views (built primarily on Django Admin + targeted custom views):
 1. **Appointments:**
    - Filterable/searchable list (default: upcoming).
    - Columns: date/time, title, assigned `EventProfile`, status badge for each target (`django_cms`, `json_api`), sync toggle.
-   - Actions: **Refresh from Google Calendar**, **Sync now** (single row), **Sync selected / Sync all**, **Assign profile**.
+   - Actions: **Refresh from Google Calendar**, **Sync now** (single row), **Sync selected / Sync all**, **Check remote / Check selected** (plus per-target **Check** in column headers), **Assign profile**.
    - Detail view: read-only Google Calendar fields, profile selector, per-appointment overrides (title, start/end time keeping the Google date fixed, location/short address, subtitle, text), **Save as new profile** / **Update profile** actions, and per-target sync status/error details (`last_response_excerpt`).
 2. **Event Profiles:**
    - Edit reusable description and manage ordered images (upload, preview, reorder, delete, caption/alt text).
