@@ -27,6 +27,11 @@ urlpatterns = [
         name="delete_remote",
     ),
     path(
+        "appointments/<int:pk>/unlink-remote/",
+        views.unlink_remote_view,
+        name="unlink_remote",
+    ),
+    path(
         "appointments/<int:pk>/verify-remote/",
         views.verify_remote_view,
         name="verify_remote",

@@ -637,6 +637,75 @@ class ServiceAndViewTests(TestCase):
         resp_needs = self.client.get(reverse("appointments_list") + "?filter=out_of_sync")
         self.assertContains(resp_needs, self.appt.title)
 
+    def test_unlink_remote_clears_target_state_without_calling_target_and_allows_resync(self):
+        TargetSyncState.objects.create(
+            appointment=self.appt,
+            target=TargetChoice.DJANGO_CMS,
+            remote_id="123",
+            status=SyncStatus.SYNCED,
+            last_synced_hash="h1",
+            last_synced_at=timezone.now(),
+        )
+        TargetSyncState.objects.create(
+            appointment=self.appt,
+            target=TargetChoice.JSON_API,
+            remote_id="uuid-deleted-on-target",
+            status=SyncStatus.ERROR,
+            last_synced_hash="h2",
+            last_synced_at=timezone.now(),
+            last_error="Unexpected HTTP 500.",
+            last_response_excerpt="Server Error",
+        )
+
+        self.client.force_login(self.user)
+        detail_resp = self.client.get(reverse("appointment_detail", args=[self.appt.pk]))
+        self.assertContains(detail_resp, "Unlink in terminator")
+
+        # Unlinking must not call get_adapter / make any remote request
+        with patch("syncer.services.get_adapter", side_effect=AssertionError("Must not call adapter")):
+            resp = self.client.post(
+                reverse("unlink_remote", args=[self.appt.pk]),
+                {"target": TargetChoice.JSON_API},
+            )
+        self.assertRedirects(resp, reverse("appointment_detail", args=[self.appt.pk]))
+
+        # Other target is untouched
+        cms_state = TargetSyncState.objects.get(appointment=self.appt, target=TargetChoice.DJANGO_CMS)
+        self.assertEqual(cms_state.remote_id, "123")
+        self.assertEqual(cms_state.status, SyncStatus.SYNCED)
+
+        # Unlinked target is reset to PENDING with no remote_id or errors
+        api_state = TargetSyncState.objects.get(appointment=self.appt, target=TargetChoice.JSON_API)
+        self.assertEqual(api_state.remote_id, "")
+        self.assertEqual(api_state.status, SyncStatus.PENDING)
+        self.assertEqual(api_state.last_synced_hash, "")
+        self.assertIsNone(api_state.last_synced_at)
+        self.assertEqual(api_state.last_error, "")
+        self.assertEqual(api_state.last_response_excerpt, "")
+
+        # Now syncing that target calls create() (not update()) and gets a new remote_id
+        api_adapter = _FakeAdapter()
+        with patch("syncer.services.get_adapter", return_value=api_adapter):
+            sign_in_target(TargetChoice.JSON_API, "api-user", "pw")
+            sync_resp = self.client.post(
+                reverse("sync_single", args=[self.appt.pk]),
+                {"target": TargetChoice.JSON_API},
+            )
+        self.assertRedirects(sync_resp, reverse("appointment_detail", args=[self.appt.pk]))
+        self.assertIn(("create", self.appt.title), api_adapter.calls)
+        api_state.refresh_from_db()
+        self.assertEqual(api_state.status, SyncStatus.SYNCED)
+        self.assertTrue(api_state.remote_id)
+        self.assertNotEqual(api_state.remote_id, "uuid-deleted-on-target")
+
+    def test_unlink_remote_rejects_invalid_target(self):
+        self.client.force_login(self.user)
+        resp = self.client.post(
+            reverse("unlink_remote", args=[self.appt.pk]),
+            {"target": "nonexistent_target"},
+        )
+        self.assertRedirects(resp, reverse("appointment_detail", args=[self.appt.pk]))
+
 
 class AppVersionTests(TestCase):
     def setUp(self):

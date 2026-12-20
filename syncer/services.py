@@ -355,6 +355,39 @@ def delete_appointment_from_target(
     return True, f"Deleted remote appointment from {target}.", False
 
 
+def unlink_remote_appointment(
+    appointment: Appointment,
+    target: str,
+) -> tuple[bool, str]:
+    """
+    Remove terminator's local tracking for an appointment on one target without
+    calling the target website, so the appointment can be synced as a new entry.
+    """
+    state = TargetSyncState.objects.filter(appointment=appointment, target=target).first()
+    if not state or (
+        not state.remote_id
+        and state.status == SyncStatus.PENDING
+        and not state.last_error
+        and not state.last_synced_hash
+    ):
+        return True, f"No tracked remote link for {target}."
+
+    old_id = state.remote_id
+    state.remote_id = ""
+    state.last_synced_hash = ""
+    state.last_synced_at = None
+    state.last_error = ""
+    state.last_response_excerpt = ""
+    state.status = SyncStatus.PENDING
+    state.save()
+    if old_id:
+        return (
+            True,
+            f"Removed remote link ({old_id}) for {target} from terminator. You can now sync it as a new appointment.",
+        )
+    return True, f"Reset sync state for {target} in terminator."
+
+
 def verify_remote_appointment(
     appointment: Appointment,
     target: str,

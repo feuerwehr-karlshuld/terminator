@@ -54,6 +54,7 @@ from .services import (
     sign_out_target,
     sync_appointment_to_target,
     sync_appointments_batch,
+    unlink_remote_appointment,
     verify_appointments_batch,
     verify_remote_appointment,
 )
@@ -868,6 +869,23 @@ def delete_remote_view(request, pk: int):
             return redirect(
                 f"{reverse('connections')}?next={reverse('appointment_detail', args=[appt.pk])}"
             )
+    return redirect("appointment_detail", pk=appt.pk)
+
+
+@login_required
+@require_POST
+def unlink_remote_view(request, pk: int):
+    appt = get_object_or_404(Appointment, pk=pk)
+    target = request.POST.get("target", "").strip()
+    if target not in enabled_targets():
+        messages.error(request, "Invalid target.")
+        return redirect("appointment_detail", pk=appt.pk)
+
+    ok, msg = unlink_remote_appointment(appt, target)
+    if ok:
+        messages.success(request, msg)
+    else:
+        messages.error(request, msg)
     return redirect("appointment_detail", pk=appt.pk)
 
 

@@ -167,6 +167,11 @@
         <input type="hidden" name="target" value="{{ tc.target }}">
         <button type="submit" class="btn btn-sm">Verify remote</button>
       </form>
+      <form method="post" action="{% url 'unlink_remote' appointment.pk %}" onsubmit="return confirm('Remove the tracked remote link for {{ tc.label }} from terminator only? The target website will not be modified, and the appointment can be synced as a new appointment.');">
+        {% csrf_token %}
+        <input type="hidden" name="target" value="{{ tc.target }}">
+        <button type="submit" class="btn btn-sm" title="Clear remote ID in terminator without contacting the target website so it can be synced as a new appointment">Unlink in terminator</button>
+      </form>
       <form method="post" action="{% url 'delete_remote' appointment.pk %}" onsubmit="return confirm('Delete this appointment from {{ tc.label }}?');">
         {% csrf_token %}
         <input type="hidden" name="target" value="{{ tc.target }}">
