@@ -82,6 +82,7 @@ Copy-Item (Join-Path $RepoRoot "manage.py") $StagingDir -Force
 Copy-Item (Join-Path $RepoRoot ".env.example") $StagingDir -Force
 Copy-Item (Join-Path $RepoRoot "terminator_project") (Join-Path $StagingDir "terminator_project") -Recurse -Force
 Copy-Item (Join-Path $RepoRoot "syncer") (Join-Path $StagingDir "syncer") -Recurse -Force
+Set-Content -Path (Join-Path $StagingDir "VERSION") -Value $Version -Encoding UTF8
 
 # Remove any __pycache__ or test data from staging
 Get-ChildItem -Path $StagingDir -Include "__pycache__" -Recurse -Directory | Remove-Item -Recurse -Force

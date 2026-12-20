@@ -41,6 +41,20 @@ def _env_float(name: str, default: float) -> float:
     return float(raw)
 
 
+def _read_app_version() -> str:
+    env_version = os.environ.get("APP_VERSION", "").strip()
+    if env_version:
+        return env_version
+    version_file = BASE_DIR / "VERSION"
+    if version_file.is_file():
+        file_version = version_file.read_text(encoding="utf-8").strip()
+        if file_version:
+            return file_version
+    return "dev"
+
+
+APP_VERSION = _read_app_version()
+
 DEBUG = _env_bool("DEBUG", default=False)
 
 SECRET_KEY = os.environ.get("SECRET_KEY", "").strip()
@@ -109,6 +123,7 @@ TEMPLATES = [
                 "django.template.context_processors.request",
                 "django.contrib.auth.context_processors.auth",
                 "django.contrib.messages.context_processors.messages",
+                "syncer.context_processors.app_version",
             ],
         },
     },

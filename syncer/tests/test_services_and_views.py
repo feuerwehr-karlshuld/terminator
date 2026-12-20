@@ -522,3 +522,36 @@ class ServiceAndViewTests(TestCase):
         self.appt.refresh_from_db()
         self.assertEqual(self.appt.resolved_heimat_info_target, TargetChoice.JSON_API_JUGEND)
         self.assertTrue(self.appt.resolved_heimat_info_push)
+
+
+class AppVersionTests(TestCase):
+    def setUp(self):
+        User = get_user_model()
+        self.user = User.objects.create_user(username="versiontester", password="secret")
+
+    def test_header_renders_app_version_when_authenticated(self):
+        self.client.force_login(self.user)
+        with override_settings(APP_VERSION="1.4.2"):
+            resp = self.client.get(reverse("appointments_list"))
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, '<span class="brand-version" title="Release version">1.4.2</span>', html=True)
+
+    def test_read_app_version_precedence(self):
+        import os
+        import tempfile
+        from pathlib import Path
+
+        from terminator_project import settings as project_settings
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_base = Path(tmpdir)
+            with patch.object(project_settings, "BASE_DIR", tmp_base):
+                with patch.dict(os.environ, {}, clear=False):
+                    os.environ.pop("APP_VERSION", None)
+                    self.assertEqual(project_settings._read_app_version(), "dev")
+
+                    (tmp_base / "VERSION").write_text("2.0.0\n", encoding="utf-8")
+                    self.assertEqual(project_settings._read_app_version(), "2.0.0")
+
+                    os.environ["APP_VERSION"] = "2.1.0"
+                    self.assertEqual(project_settings._read_app_version(), "2.1.0")

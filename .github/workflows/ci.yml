@@ -90,6 +90,8 @@ jobs:
           context: .
           file: Dockerfile
           tags: ${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}
+          build-args: |
+            APP_VERSION=${{ env.IMAGE_TAG }}
           load: true
 
       - name: Run container structure test
