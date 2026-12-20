@@ -16,6 +16,11 @@
       {% csrf_token %}
       <button type="submit" class="btn btn-primary">Sync all eligible</button>
     </form>
+    <form method="post" action="{% url 'check_remote_all' %}">
+      {% csrf_token %}
+      <input type="hidden" name="next" value="{{ request.get_full_path }}">
+      <button type="submit" class="btn" title="Check that tracked remote appointments still exist on all targets">Check remote</button>
+    </form>
   </div>
 </div>
 
@@ -79,6 +84,7 @@
     </select>
     <button type="submit" name="action" value="assign_profile" class="btn btn-sm">Assign profile to selected</button>
     <button type="submit" name="action" value="sync_selected" class="btn btn-sm btn-accent">Sync selected</button>
+    <button type="submit" name="action" value="check_selected" class="btn btn-sm">Check selected</button>
     <button type="submit" name="action" value="disable_sync" class="btn btn-sm">Mark don't sync</button>
     <button type="submit" name="action" value="enable_sync" class="btn btn-sm">Enable sync</button>
     <button type="submit" name="action" value="dismiss_pending_delete" class="btn btn-sm">Dismiss pending delete</button>
@@ -93,10 +99,16 @@
         <th>Appointment</th>
         <th>Event Profile</th>
         {% if has_cms %}
-        <th>Feuerwehr Karlshuld (Django CMS)</th>
+        <th>
+          Feuerwehr Karlshuld (Django CMS)
+          <button type="submit" form="check-cms-all" class="btn btn-sm" style="margin-left:4px;" title="Check existence of tracked appointments on Feuerwehr Karlshuld">Check</button>
+        </th>
         {% endif %}
         {% if has_heimat %}
-        <th>heimat-info.de</th>
+        <th>
+          heimat-info.de
+          <button type="submit" form="check-heimat-all" class="btn btn-sm" style="margin-left:4px;" title="Check existence of tracked appointments on heimat-info.de">Check</button>
+        </th>
         {% endif %}
         <th>Actions</th>
       </tr>
@@ -184,6 +196,21 @@
     </tbody>
   </table>
 </form>
+
+{% if has_cms %}
+<form id="check-cms-all" method="post" action="{% url 'check_remote_all' %}" style="display:none;">
+  {% csrf_token %}
+  <input type="hidden" name="target" value="django_cms">
+  <input type="hidden" name="next" value="{{ request.get_full_path }}">
+</form>
+{% endif %}
+{% if has_heimat %}
+<form id="check-heimat-all" method="post" action="{% url 'check_remote_all' %}" style="display:none;">
+  {% csrf_token %}
+  <input type="hidden" name="target" value="heimat">
+  <input type="hidden" name="next" value="{{ request.get_full_path }}">
+</form>
+{% endif %}
 
 {% for row in rows %}
 <form id="sync-form-{{ row.appointment.pk }}" method="post" action="{% url 'sync_single' row.appointment.pk %}" style="display:none;">

@@ -7,7 +7,7 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
-from syncer.adapters.base import AuthCheckResult, LoginResult, SyncResult
+from syncer.adapters.base import AuthCheckResult, LoginResult, RemoteCheckResult, SyncResult
 from syncer.models import (
     Appointment,
     AuthStatus,
@@ -58,6 +58,10 @@ class _FakeAdapter:
     def delete(self, auth_state, remote_id):
         self.calls.append(("delete", remote_id))
         return SyncResult(ok=True, remote_id="")
+
+    def verify_remote(self, auth_state, remote_id):
+        self.calls.append(("verify", remote_id))
+        return RemoteCheckResult(exists=True)
 
 
 @override_settings(COOKIE_ENCRYPTION_KEY=TEST_FERNET_KEY, SYNC_REQUEST_DELAY_SECONDS=0)
@@ -522,6 +526,116 @@ class ServiceAndViewTests(TestCase):
         self.appt.refresh_from_db()
         self.assertEqual(self.appt.resolved_heimat_info_target, TargetChoice.JSON_API_JUGEND)
         self.assertTrue(self.appt.resolved_heimat_info_push)
+
+    def test_partial_batch_sync_failure_marks_failed_target_error_and_needs_sync(self):
+        # Simulate heimat-info token expired while django_cms is connected
+        already_synced = Appointment.objects.create(
+            google_event_id="svc-already-synced",
+            title="Bereits Synced",
+            start_at=timezone.now() + timedelta(days=7),
+        )
+        TargetSyncState.objects.create(
+            appointment=already_synced,
+            target=TargetChoice.DJANGO_CMS,
+            remote_id="cms-ok",
+            status=SyncStatus.SYNCED,
+        )
+        TargetSyncState.objects.create(
+            appointment=already_synced,
+            target=TargetChoice.JSON_API,
+            remote_id="api-ok",
+            status=SyncStatus.SYNCED,
+        )
+
+        cms_adapter = _FakeAdapter(auth_status=AuthStatus.CONNECTED)
+        api_adapter = _FakeAdapter(auth_status=AuthStatus.CONNECTED)
+        adapters = {
+            TargetChoice.DJANGO_CMS: cms_adapter,
+            TargetChoice.JSON_API: api_adapter,
+            TargetChoice.JSON_API_JUGEND: api_adapter,
+        }
+        with patch("syncer.services.get_adapter", side_effect=lambda t: adapters[t]):
+            sign_in_target(TargetChoice.DJANGO_CMS, "cms-user", "pw")
+            sign_in_target(TargetChoice.JSON_API, "api-user", "pw")
+            # Now json_api token expires before batch sync
+            api_adapter.auth_status = AuthStatus.EXPIRED
+            summary = sync_appointments_batch([self.appt, already_synced], only_needed=True)
+
+        self.assertEqual(summary.synced, 1)  # self.appt -> django_cms
+        self.assertIn(TargetChoice.JSON_API, summary.aborted_targets)
+
+        # self.appt must be SYNCED on django_cms and ERROR on json_api (NOT missing/in-sync!)
+        cms_state = TargetSyncState.objects.get(appointment=self.appt, target=TargetChoice.DJANGO_CMS)
+        api_state = TargetSyncState.objects.get(appointment=self.appt, target=TargetChoice.JSON_API)
+        self.assertEqual(cms_state.status, SyncStatus.SYNCED)
+        self.assertEqual(api_state.status, SyncStatus.ERROR)
+        self.assertIn("expired", api_state.last_error.lower())
+
+        # Already-synced appointment stays SYNCED on json_api
+        self.assertEqual(
+            TargetSyncState.objects.get(appointment=already_synced, target=TargetChoice.JSON_API).status,
+            SyncStatus.SYNCED,
+        )
+
+        # UI "Needs sync" and "Errors" filters must both show self.appt
+        self.client.force_login(self.user)
+        resp_needs = self.client.get(reverse("appointments_list") + "?filter=out_of_sync")
+        self.assertContains(resp_needs, self.appt.title)
+        self.assertNotContains(resp_needs, already_synced.title)
+        resp_err = self.client.get(reverse("appointments_list") + "?filter=errors")
+        self.assertContains(resp_err, self.appt.title)
+
+    def test_check_remote_clears_missing_appointment_and_marks_out_of_sync(self):
+        TargetSyncState.objects.create(
+            appointment=self.appt,
+            target=TargetChoice.DJANGO_CMS,
+            remote_id="123",
+            status=SyncStatus.SYNCED,
+            last_synced_hash="h1",
+        )
+        TargetSyncState.objects.create(
+            appointment=self.appt,
+            target=TargetChoice.JSON_API,
+            remote_id="uuid-missing",
+            status=SyncStatus.SYNCED,
+            last_synced_hash="h2",
+        )
+
+        cms_adapter = _FakeAdapter()
+        api_adapter = _FakeAdapter()
+        api_adapter.verify_remote = lambda auth_state, remote_id: RemoteCheckResult(exists=False)
+        adapters = {
+            TargetChoice.DJANGO_CMS: cms_adapter,
+            TargetChoice.JSON_API: api_adapter,
+            TargetChoice.JSON_API_JUGEND: api_adapter,
+        }
+
+        self.client.force_login(self.user)
+        with patch("syncer.services.get_adapter", side_effect=lambda t: adapters[t]):
+            sign_in_target(TargetChoice.DJANGO_CMS, "cms-user", "pw")
+            sign_in_target(TargetChoice.JSON_API, "api-user", "pw")
+            resp = self.client.post(
+                reverse("check_remote_all"),
+                {"target": "heimat"},
+            )
+        self.assertRedirects(resp, reverse("appointments_list"))
+
+        # CMS was not checked (per-target check was for heimat)
+        self.assertEqual(cms_adapter.calls, [])
+        cms_state = TargetSyncState.objects.get(appointment=self.appt, target=TargetChoice.DJANGO_CMS)
+        self.assertEqual(cms_state.status, SyncStatus.SYNCED)
+        self.assertEqual(cms_state.remote_id, "123")
+
+        # heimat-info state was cleared and marked OUT_OF_SYNC so it can be re-created
+        api_state = TargetSyncState.objects.get(appointment=self.appt, target=TargetChoice.JSON_API)
+        self.assertEqual(api_state.status, SyncStatus.OUT_OF_SYNC)
+        self.assertEqual(api_state.remote_id, "")
+        self.assertEqual(api_state.last_synced_hash, "")
+        self.assertIn("not found", api_state.last_error.lower())
+
+        # Shows up in Needs sync filter
+        resp_needs = self.client.get(reverse("appointments_list") + "?filter=out_of_sync")
+        self.assertContains(resp_needs, self.appt.title)
 
 
 class AppVersionTests(TestCase):

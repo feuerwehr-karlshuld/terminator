@@ -227,14 +227,18 @@ def sync_appointment_to_target(
     if not appointment.sync_enabled:
         return False, "Sync is disabled (don't sync) for this appointment.", False
 
-    if auth_state is None:
-        auth_state, err = _load_auth_state_checked(target)
-        if auth_state is None:
-            return False, err, True
-
     state, _ = TargetSyncState.objects.get_or_create(appointment=appointment, target=target)
     if state.status == SyncStatus.PENDING_DELETE:
         return False, "Appointment is pending delete confirmation; sync skipped.", False
+
+    if auth_state is None:
+        auth_state, err = _load_auth_state_checked(target)
+        if auth_state is None:
+            state.status = SyncStatus.ERROR
+            state.last_error = err
+            state.last_checked_at = timezone.now()
+            state.save(update_fields=["status", "last_error", "last_checked_at"])
+            return False, err, True
 
     if (
         is_json_api_target(target)
@@ -276,6 +280,8 @@ def sync_appointment_to_target(
     state.last_checked_at = now
     if res.auth_expired:
         _mark_session_expired(target, res.error or "Session expired.")
+        if res.remote_id:
+            state.remote_id = res.remote_id
         state.status = SyncStatus.ERROR
         state.last_error = res.error or "Session expired."
         state.last_response_excerpt = res.response_excerpt
@@ -352,15 +358,18 @@ def delete_appointment_from_target(
 def verify_remote_appointment(
     appointment: Appointment,
     target: str,
+    *,
+    auth_state: dict | None = None,
 ) -> tuple[bool, str, bool]:
     """Check whether a terminator-created remote appointment still exists on the target."""
     state = TargetSyncState.objects.filter(appointment=appointment, target=target).first()
     if not state or not state.remote_id:
         return False, "No remote appointment ID tracked yet.", False
 
-    auth_state, err = _load_auth_state_checked(target)
     if auth_state is None:
-        return False, err, True
+        auth_state, err = _load_auth_state_checked(target)
+        if auth_state is None:
+            return False, err, True
 
     res = get_adapter(target).verify_remote(auth_state, state.remote_id)
     if res.auth_expired:
@@ -379,9 +388,22 @@ def verify_remote_appointment(
         state.save(update_fields=["last_checked_at", "last_error"])
         return True, f"Confirmed remote ID {state.remote_id} exists on {target}.", False
     if res.exists is False:
-        state.status = SyncStatus.ERROR
-        state.last_error = f"Remote ID {state.remote_id} was not found on {target} (deleted externally?)."
-        state.save(update_fields=["status", "last_checked_at", "last_error"])
+        old_id = state.remote_id
+        state.remote_id = ""
+        state.last_synced_hash = ""
+        state.status = SyncStatus.OUT_OF_SYNC
+        state.last_error = (
+            f"Remote ID {old_id} was not found on {target}; cleared for re-sync."
+        )
+        state.save(
+            update_fields=[
+                "remote_id",
+                "last_synced_hash",
+                "status",
+                "last_error",
+                "last_checked_at",
+            ]
+        )
         return False, state.last_error, False
 
     state.last_error = res.error
@@ -433,6 +455,115 @@ def sync_appointments_batch(
     else:
         needed_targets = list(target_list)
 
+    aborted_errors: dict[str, str] = {}
+    for target in needed_targets:
+        session = check_target_session(target)
+        if session.auth_status != AuthStatus.CONNECTED:
+            err_msg = session.last_error or session.get_auth_status_display()
+            summary.aborted_targets.append(target)
+            aborted_errors[target] = err_msg
+            summary.errors.append(f"{target}: {err_msg}")
+            continue
+        auth_state, err = _load_auth_state_checked(target)
+        if auth_state is None:
+            summary.aborted_targets.append(target)
+            aborted_errors[target] = err
+            summary.errors.append(f"{target}: {err}")
+            continue
+        active_auth[target] = auth_state
+
+    delay = max(0.0, float(settings.SYNC_REQUEST_DELAY_SECONDS))
+    first_request = True
+
+    for appt in appointments:
+        if not appt.is_eligible_for_sync(now=now):
+            summary.skipped += 1
+            continue
+        appt_targets = (
+            appt.active_targets(target_list) if targets is None else target_list
+        )
+        for target in appt_targets:
+            state = TargetSyncState.objects.filter(appointment=appt, target=target).first()
+            if only_needed and state and state.status in (SyncStatus.SYNCED, SyncStatus.PENDING_DELETE):
+                continue
+            if state and state.status == SyncStatus.PENDING_DELETE:
+                summary.skipped += 1
+                continue
+            if target not in active_auth:
+                if target in aborted_errors:
+                    if state is None:
+                        state = TargetSyncState.objects.create(
+                            appointment=appt,
+                            target=target,
+                            status=SyncStatus.ERROR,
+                            last_error=aborted_errors[target],
+                            last_checked_at=now,
+                        )
+                    else:
+                        state.status = SyncStatus.ERROR
+                        state.last_error = aborted_errors[target]
+                        state.last_checked_at = now
+                        state.save(
+                            update_fields=["status", "last_error", "last_checked_at"]
+                        )
+                    summary.failed += 1
+                continue
+            if not first_request and delay > 0:
+                time.sleep(delay)
+            first_request = False
+
+            ok, msg, auth_expired = sync_appointment_to_target(
+                appt, target, auth_state=active_auth[target]
+            )
+            if ok:
+                summary.synced += 1
+            else:
+                summary.failed += 1
+                summary.errors.append(f"{appt.title} -> {target}: {msg}")
+                if auth_expired:
+                    summary.aborted_targets.append(target)
+                    aborted_errors[target] = msg
+                    active_auth.pop(target, None)
+
+    return summary
+
+
+@dataclass
+class BatchVerifySummary:
+    verified: int = 0
+    missing: int = 0
+    failed: int = 0
+    skipped: int = 0
+    aborted_targets: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+
+def verify_appointments_batch(
+    appointments: list[Appointment],
+    *,
+    targets: list[str] | None = None,
+) -> BatchVerifySummary:
+    """
+    Pre-flight auth check per target, then sequentially verify existence of
+    terminator-created remote appointments without comparing contents.
+    Missing remote appointments have their remote_id cleared and status set to out_of_sync.
+    """
+    target_list = targets if targets is not None else enabled_targets()
+    summary = BatchVerifySummary()
+    active_auth: dict[str, dict] = {}
+
+    appt_ids = [a.pk for a in appointments]
+    needed_targets = [
+        t
+        for t in target_list
+        if TargetSyncState.objects.filter(appointment_id__in=appt_ids, target=t)
+        .exclude(remote_id="")
+        .exists()
+    ]
+    if not needed_targets:
+        summary.skipped = len(appointments)
+        return summary
+
     for target in needed_targets:
         session = check_target_session(target)
         if session.auth_status != AuthStatus.CONNECTED:
@@ -455,38 +586,63 @@ def sync_appointments_batch(
     first_request = True
 
     for appt in appointments:
-        if not appt.is_eligible_for_sync(now=now):
-            summary.skipped += 1
-            continue
-        appt_targets = (
-            appt.active_targets(target_list) if targets is None else target_list
-        )
-        for target in appt_targets:
-            if target not in active_auth:
-                continue
+        for target in list(active_auth.keys()):
             state = TargetSyncState.objects.filter(appointment=appt, target=target).first()
-            if only_needed and state and state.status in (SyncStatus.SYNCED, SyncStatus.PENDING_DELETE):
-                continue
-            if state and state.status == SyncStatus.PENDING_DELETE:
+            if not state or not state.remote_id:
                 summary.skipped += 1
                 continue
             if not first_request and delay > 0:
                 time.sleep(delay)
             first_request = False
 
-            ok, msg, auth_expired = sync_appointment_to_target(
-                appt, target, auth_state=active_auth[target]
-            )
-            if ok:
-                summary.synced += 1
-            else:
+            res = get_adapter(target).verify_remote(active_auth[target], state.remote_id)
+            if res.auth_expired:
+                session = get_or_create_session(target)
+                refreshed = _try_refresh_auth_state(target, session, active_auth[target])
+                if refreshed is not None:
+                    active_auth[target] = refreshed
+                    res = get_adapter(target).verify_remote(refreshed, state.remote_id)
+
+            state.last_checked_at = timezone.now()
+            if res.auth_expired:
+                _mark_session_expired(target, res.error or "Session expired.")
+                state.last_error = res.error or "Session expired."
+                state.save(update_fields=["last_checked_at", "last_error"])
                 summary.failed += 1
-                summary.errors.append(f"{appt.title} -> {target}: {msg}")
-                if auth_expired:
-                    summary.aborted_targets.append(target)
-                    active_auth.pop(target, None)
-                    if not active_auth:
-                        return summary
+                summary.aborted_targets.append(target)
+                summary.errors.append(f"{appt.title} -> {target}: {state.last_error}")
+                active_auth.pop(target, None)
+                if not active_auth:
+                    return summary
+                continue
+
+            if res.exists is True:
+                state.last_error = ""
+                state.save(update_fields=["last_checked_at", "last_error"])
+                summary.verified += 1
+            elif res.exists is False:
+                old_id = state.remote_id
+                state.remote_id = ""
+                state.last_synced_hash = ""
+                state.status = SyncStatus.OUT_OF_SYNC
+                state.last_error = (
+                    f"Remote ID {old_id} was not found on {target}; cleared for re-sync."
+                )
+                state.save(
+                    update_fields=[
+                        "remote_id",
+                        "last_synced_hash",
+                        "status",
+                        "last_error",
+                        "last_checked_at",
+                    ]
+                )
+                summary.missing += 1
+            else:
+                state.last_error = res.error
+                state.save(update_fields=["last_checked_at", "last_error"])
+                summary.failed += 1
+                summary.errors.append(f"{appt.title} -> {target}: {res.error}")
 
     return summary
 

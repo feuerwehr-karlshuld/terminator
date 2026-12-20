@@ -28,6 +28,7 @@ Living list of completed features, current work, and planned enhancements for `t
 - [x] **Env-driven admin provisioning:** `initadmin` runs on container startup to create/update the superuser from `ADMIN_USERNAME` and `ADMIN_PASSWORD`.
 - [x] **Automated tests:** Unit tests covering crypto, redaction, hashing, `.ics` import/drift/safety guard, mocked target adapters, services, `initadmin`, and view rendering.
 - [x] **Live milestone:** Verified appointment creation on **both** `www.feuerwehr-karlshuld.de` and `www.heimat-info.de`.
+- [x] **Robust partial-failure error handling & batch remote existence check:** Failed/aborted target syncs (e.g. expired `heimat-info.de` token while `django_cms` succeeds) mark affected target states as `error` and keep appointments in **Needs sync**. Added **Check remote** (all targets), per-target **Check** buttons in column headers, and **Check selected** bulk action to verify remote existence (`GET /admin/termine/termin/<id>/change/` and `GET /posts/<id>`) without comparing contents, clearing missing `remote_id`s and marking them `out_of_sync` for re-sync.
 
 ---
 
@@ -40,7 +41,6 @@ Living list of completed features, current work, and planned enhancements for `t
 - [-] **Scheduled Google Calendar refresh:** Optional cron / systemd timer (or in-container scheduler) running `refresh_calendar` periodically (never auto-syncs to targets).
 - [-] **Appointments UI polish:** Select-all checkbox, inline profile quick-assign dropdown, per-target sync buttons directly in the list view, and clearer `pending_delete` confirmation workflow.
 - [-] **Sync audit log:** Lightweight history table recording who triggered sync/delete actions, when, target, and outcome (redacted).
-- [-] **Batch remote verification ("Verify all synced"):** Check that all `terminator`-created `remote_id`s still exist on both target websites.
 - [-] **Production deployment & backup guide:** Sample reverse-proxy config (Caddy/Nginx with HTTPS headers) and SQLite online backup script for `/data`.
 
 ---

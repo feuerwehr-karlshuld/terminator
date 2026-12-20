@@ -562,7 +562,10 @@ class JsonApiAdapter(TargetAdapter):
         if resp.status_code in (401, 403):
             return RemoteCheckResult(exists=None, auth_expired=True, error="Token expired.")
         if resp.status_code == 200:
+            body = resp.text.strip()
+            if not body or body == "null":
+                return RemoteCheckResult(exists=False)
             return RemoteCheckResult(exists=True)
-        if resp.status_code == 404:
+        if resp.status_code in (204, 404):
             return RemoteCheckResult(exists=False)
         return RemoteCheckResult(exists=None, error=f"Unexpected HTTP {resp.status_code}.")

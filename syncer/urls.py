@@ -15,6 +15,7 @@ urlpatterns = [
     path("appointments/new/", views.appointment_create, name="appointment_create"),
     path("appointments/refresh/", views.refresh_calendar_view, name="refresh_calendar"),
     path("appointments/sync-all/", views.sync_all_view, name="sync_all"),
+    path("appointments/check-remote/", views.check_remote_all_view, name="check_remote_all"),
     path("appointments/bulk/", views.bulk_action_view, name="bulk_action"),
     path("appointments/<int:pk>/", views.appointment_detail, name="appointment_detail"),
     path("appointments/<int:pk>/edit/", views.appointment_edit, name="appointment_edit"),
