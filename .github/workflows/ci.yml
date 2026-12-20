@@ -113,11 +113,19 @@ jobs:
           docker push "${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}"
           docker push "${{ env.IMAGE_NAME }}:latest"
 
+      - name: Generate GitHub App Token
+        if: github.ref == 'refs/heads/main' && steps.semantic.outputs.new_release_version != ''
+        id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: '6311383'
+          private-key: ${{ secrets.GH_APP_KEY }}
+
       - name: Create Release
         if: github.ref == 'refs/heads/main' && steps.semantic.outputs.new_release_version != ''
         uses: cycjimmy/semantic-release-action@ad51787758d9654d5a75150a89a6fa9b3ccef95e # v8.1.4
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
 
   windows-installer:
     name: Build & Smoke Test Windows Installer
@@ -246,8 +254,15 @@ jobs:
     if: github.ref == 'refs/heads/main' && needs.ci.outputs.new_release_version != ''
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
     steps:
+      - name: Generate GitHub App Token
+        id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: '6311383'
+          private-key: ${{ secrets.GH_APP_KEY }}
+
       - name: Download Windows Installer Artifact
         uses: actions/download-artifact@v4
         with:
@@ -256,6 +271,6 @@ jobs:
 
       - name: Upload Installer to GitHub Release
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
-          gh release upload "v${{ needs.ci.outputs.new_release_version }}" dist/terminator-*-windows-amd64-setup.exe --clobber
+          gh release upload "v${{ needs.ci.outputs.new_release_version }}" dist/terminator-*-windows-amd64-setup.exe --clobber --repo "${{ github.repository }}"
