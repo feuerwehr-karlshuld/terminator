@@ -1,0 +1,305 @@
+<div id="filer-picker-backdrop" class="filer-modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="filer-picker-title">
+  <div class="filer-modal">
+    <div class="filer-modal-header">
+      <h3 id="filer-picker-title">Select Media from Feuerwehr Karlshuld</h3>
+      <button type="button" class="btn btn-sm" id="filer-picker-close" aria-label="Close">Close</button>
+    </div>
+
+    <div class="filer-modal-toolbar">
+      <input type="search" id="filer-search-input" class="search-input" style="flex:1;min-width:200px;" placeholder="Global search from Root (e.g. geraetepflege, jugend)...">
+      <button type="button" class="btn btn-sm btn-primary" id="filer-search-btn">Search</button>
+      <button type="button" class="btn btn-sm" id="filer-search-clear" hidden>Clear search</button>
+    </div>
+
+    <div id="filer-breadcrumbs" class="filer-breadcrumbs"></div>
+
+    <div id="filer-error-banner" class="alert alert-error" style="margin:10px 16px 0;" hidden>
+      <span id="filer-error-text"></span>
+      <a id="filer-connections-link" href="{% url 'connections' %}" style="margin-left:8px;font-weight:600;" hidden>Go to Connections</a>
+    </div>
+
+    <div class="filer-modal-body">
+      <div class="filer-list-pane" id="filer-list-pane">
+        <div id="filer-loading" class="muted small" style="padding:14px;" hidden>Loading media…</div>
+        <ul id="filer-item-list" class="filer-item-list"></ul>
+        <div id="filer-empty" class="muted small" style="padding:14px;" hidden>No folders or images found.</div>
+      </div>
+
+      <aside class="filer-preview-pane" id="filer-preview-pane">
+        <div class="small muted" id="filer-preview-placeholder">Click an image to preview it here.</div>
+        <div id="filer-preview-content" hidden>
+          <img id="filer-preview-img" class="filer-preview-img" alt="">
+          <div style="margin-top:8px;">
+            <div id="filer-preview-name" style="font-weight:600;word-break:break-word;"></div>
+            <div id="filer-preview-meta" class="small muted" style="margin-top:2px;"></div>
+            <div class="small muted" style="margin-top:2px;">Filer ID: <code id="filer-preview-id"></code></div>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <div class="filer-modal-footer">
+      <span class="small muted" id="filer-footer-hint">Double-click an image or click "Use selected image" to apply.</span>
+      <div class="actions-row">
+        <button type="button" class="btn btn-sm" id="filer-cancel-btn">Cancel</button>
+        <button type="button" class="btn btn-sm btn-primary" id="filer-apply-btn" disabled>Use selected image</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function() {
+  const STORAGE_KEY = "terminator_filer_last_folder";
+  const BROWSE_URL = "{% url 'filer_browse' %}";
+  const PROXY_URL = "{% url 'filer_proxy' %}";
+
+  const backdrop = document.getElementById("filer-picker-backdrop");
+  if (!backdrop) return;
+
+  const closeBtn = document.getElementById("filer-picker-close");
+  const cancelBtn = document.getElementById("filer-cancel-btn");
+  const applyBtn = document.getElementById("filer-apply-btn");
+  const searchInput = document.getElementById("filer-search-input");
+  const searchBtn = document.getElementById("filer-search-btn");
+  const searchClearBtn = document.getElementById("filer-search-clear");
+  const breadcrumbsEl = document.getElementById("filer-breadcrumbs");
+  const errorBanner = document.getElementById("filer-error-banner");
+  const errorText = document.getElementById("filer-error-text");
+  const connectionsLink = document.getElementById("filer-connections-link");
+  const loadingEl = document.getElementById("filer-loading");
+  const listEl = document.getElementById("filer-item-list");
+  const emptyEl = document.getElementById("filer-empty");
+  const previewPlaceholder = document.getElementById("filer-preview-placeholder");
+  const previewContent = document.getElementById("filer-preview-content");
+  const previewImg = document.getElementById("filer-preview-img");
+  const previewName = document.getElementById("filer-preview-name");
+  const previewMeta = document.getElementById("filer-preview-meta");
+  const previewId = document.getElementById("filer-preview-id");
+
+  let activeUrlTarget = null;
+  let activeIdTarget = null;
+  let selectedImage = null;
+  let currentFolderId = "";
+
+  function proxySrc(path) {
+    return PROXY_URL + "?path=" + encodeURIComponent(path);
+  }
+
+  function clearPreview() {
+    selectedImage = null;
+    applyBtn.disabled = true;
+    previewPlaceholder.hidden = false;
+    previewContent.hidden = true;
+    previewImg.removeAttribute("src");
+  }
+
+  function selectImage(imgObj, rowEl) {
+    selectedImage = imgObj;
+    applyBtn.disabled = false;
+    listEl.querySelectorAll(".filer-item.selected").forEach(function(el) {
+      el.classList.remove("selected");
+    });
+    if (rowEl) rowEl.classList.add("selected");
+
+    previewPlaceholder.hidden = true;
+    previewContent.hidden = false;
+    const previewPath = imgObj.media_path || imgObj.thumb_path;
+    previewImg.src = proxySrc(previewPath);
+    previewImg.alt = imgObj.name;
+    previewName.textContent = imgObj.name;
+    previewMeta.textContent = imgObj.size_info || "";
+    previewId.textContent = imgObj.filer_id;
+  }
+
+  function applySelection() {
+    if (!selectedImage) return;
+    if (activeUrlTarget) activeUrlTarget.value = selectedImage.admin_url;
+    if (activeIdTarget) activeIdTarget.value = selectedImage.filer_id;
+    closeModal();
+  }
+
+  function closeModal() {
+    backdrop.hidden = true;
+  }
+
+  function renderBreadcrumbs(breadcrumbs, query) {
+    breadcrumbsEl.innerHTML = "";
+    if (query) {
+      const span = document.createElement("span");
+      span.textContent = "Global search results for \"" + query + "\"";
+      span.className = "muted";
+      breadcrumbsEl.appendChild(span);
+      return;
+    }
+    (breadcrumbs || []).forEach(function(bc, idx) {
+      if (idx > 0) {
+        const sep = document.createElement("span");
+        sep.textContent = "›";
+        sep.className = "muted";
+        breadcrumbsEl.appendChild(sep);
+      }
+      if (idx === breadcrumbs.length - 1) {
+        const current = document.createElement("strong");
+        current.textContent = bc.name;
+        breadcrumbsEl.appendChild(current);
+      } else {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.textContent = bc.name;
+        btn.addEventListener("click", function() {
+          loadFiler(bc.folder_id, "");
+        });
+        breadcrumbsEl.appendChild(btn);
+      }
+    });
+  }
+
+  async function loadFiler(folderId, query) {
+    clearPreview();
+    errorBanner.hidden = true;
+    connectionsLink.hidden = true;
+    emptyEl.hidden = true;
+    listEl.innerHTML = "";
+    loadingEl.hidden = false;
+
+    const cleanedQuery = (query || "").trim();
+    searchClearBtn.hidden = !cleanedQuery;
+
+    const params = new URLSearchParams();
+    if (cleanedQuery) {
+      params.set("q", cleanedQuery);
+    } else if (folderId) {
+      params.set("folder_id", folderId);
+    }
+
+    try {
+      const resp = await fetch(BROWSE_URL + "?" + params.toString(), {
+        headers: { "Accept": "application/json" }
+      });
+      const data = await resp.json();
+      loadingEl.hidden = true;
+
+      if (!resp.ok || !data.ok) {
+        errorText.textContent = data.error || "Failed to load media.";
+        connectionsLink.hidden = !data.auth_expired;
+        errorBanner.hidden = false;
+        if (!cleanedQuery && folderId && resp.status === 502) {
+          localStorage.removeItem(STORAGE_KEY);
+        }
+        return;
+      }
+
+      if (!cleanedQuery) {
+        currentFolderId = data.folder_id || "";
+        localStorage.setItem(STORAGE_KEY, currentFolderId);
+      }
+
+      renderBreadcrumbs(data.breadcrumbs, cleanedQuery);
+
+      const folders = data.folders || [];
+      const images = data.images || [];
+      if (folders.length === 0 && images.length === 0) {
+        emptyEl.hidden = false;
+        return;
+      }
+
+      folders.forEach(function(folder) {
+        const li = document.createElement("li");
+        li.className = "filer-item";
+        li.innerHTML = '<span class="filer-folder-icon">DIR</span><div class="filer-item-info"><div class="filer-item-name"></div><div class="small muted"></div></div>';
+        li.querySelector(".filer-item-name").textContent = folder.name;
+        li.querySelector(".small.muted").textContent = folder.meta || "Folder";
+        li.addEventListener("click", function() {
+          searchInput.value = "";
+          loadFiler(folder.folder_id, "");
+        });
+        listEl.appendChild(li);
+      });
+
+      images.forEach(function(img) {
+        const li = document.createElement("li");
+        li.className = "filer-item";
+        const thumb = document.createElement("img");
+        thumb.className = "filer-item-thumb";
+        thumb.loading = "lazy";
+        thumb.src = proxySrc(img.thumb_path);
+        thumb.alt = img.name;
+
+        const info = document.createElement("div");
+        info.className = "filer-item-info";
+        const nameEl = document.createElement("div");
+        nameEl.className = "filer-item-name";
+        nameEl.textContent = img.name;
+        const metaEl = document.createElement("div");
+        metaEl.className = "small muted";
+        metaEl.textContent = [img.size_info, "ID " + img.filer_id].filter(Boolean).join(" · ");
+
+        info.appendChild(nameEl);
+        info.appendChild(metaEl);
+        li.appendChild(thumb);
+        li.appendChild(info);
+
+        li.addEventListener("click", function() {
+          selectImage(img, li);
+        });
+        li.addEventListener("dblclick", function() {
+          selectImage(img, li);
+          applySelection();
+        });
+        listEl.appendChild(li);
+      });
+    } catch (err) {
+      loadingEl.hidden = true;
+      errorText.textContent = "Network error communicating with terminator.";
+      errorBanner.hidden = false;
+    }
+  }
+
+  document.addEventListener("click", function(e) {
+    const trigger = e.target.closest("[data-filer-picker-open]");
+    if (trigger) {
+      activeUrlTarget = document.getElementById(trigger.getAttribute("data-url-target"));
+      activeIdTarget = document.getElementById(trigger.getAttribute("data-id-target"));
+      backdrop.hidden = false;
+      searchInput.value = "";
+      const savedFolder = localStorage.getItem(STORAGE_KEY) || "";
+      loadFiler(savedFolder, "");
+      searchInput.focus();
+      return;
+    }
+    const clearTrigger = e.target.closest("[data-filer-picker-clear]");
+    if (clearTrigger) {
+      const urlEl = document.getElementById(clearTrigger.getAttribute("data-url-target"));
+      const idEl = document.getElementById(clearTrigger.getAttribute("data-id-target"));
+      if (urlEl) urlEl.value = "";
+      if (idEl) idEl.value = "";
+    }
+  });
+
+  searchBtn.addEventListener("click", function() {
+    loadFiler("", searchInput.value);
+  });
+  searchInput.addEventListener("keydown", function(e) {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      loadFiler("", searchInput.value);
+    }
+  });
+  searchClearBtn.addEventListener("click", function() {
+    searchInput.value = "";
+    const savedFolder = localStorage.getItem(STORAGE_KEY) || currentFolderId || "";
+    loadFiler(savedFolder, "");
+  });
+
+  applyBtn.addEventListener("click", applySelection);
+  closeBtn.addEventListener("click", closeModal);
+  cancelBtn.addEventListener("click", closeModal);
+  backdrop.addEventListener("click", function(e) {
+    if (e.target === backdrop) closeModal();
+  });
+  document.addEventListener("keydown", function(e) {
+    if (e.key === "Escape" && !backdrop.hidden) closeModal();
+  });
+})();
+</script>

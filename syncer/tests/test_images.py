@@ -20,9 +20,12 @@ from syncer.adapters.json_api import JsonApiAdapter
 from syncer.crypto import encrypt_auth_state
 from syncer.hashing import build_payload
 from syncer.images import (
+    browse_filer,
     download_image_for_owner,
     extract_filer_id,
     extract_media_url_from_filer_html,
+    fetch_filer_proxy,
+    is_allowed_filer_proxy_path,
 )
 from syncer.models import (
     Appointment,
@@ -283,3 +286,200 @@ class ServeMediaViewTests(TestCase):
             self.assertEqual(auth_resp.status_code, 200)
             body = b"".join(auth_resp.streaming_content)
             self.assertEqual(body, PNG_BYTES)
+
+
+FILER_FOLDER_HTML = """
+<html><body>
+  <div class="breadcrumbs">
+    <a href="/admin/">Home</a> ›
+    <a href="/admin/filer/">Filer</a> ›
+    <a href="/admin/filer/folder/">Ordner</a> ›
+    <a href="/admin/filer/folder/3/list/">Bilder</a> ›
+    0_symbolbilder
+  </div>
+  <table id="result_list">
+    <tbody>
+      <tr class="js-filer-dropzone js-filer-dropzone-folder">
+        <td class="column-icon"><a href="/admin/filer/folder/99/list/"><img src="/static/filer/icons/folder.svg" /></a></td>
+        <td class="column-name"><a href="/admin/filer/folder/99/list/">Subfolder</a></td>
+        <td class="column-size"><span class="tiny">(0 Ordner, 2 Dateien)</span></td>
+      </tr>
+      <tr>
+        <td class="column-icon"><a href="/admin/filer/image/1202/change/"><img src="/admin/filer/file/icon/1202/40" /></a></td>
+        <td class="column-name"><strong><a href="/admin/filer/image/1202/change/">geraetepflege.png</a></strong></td>
+        <td class="column-size"><span class="tiny">(1.2 MB, 800x600 px)</span></td>
+        <td class="column-action"><a download="geraetepflege.png" href="/media/filer_public/63/5b/geraetepflege.png">Download</a></td>
+      </tr>
+      <tr>
+        <td class="column-icon"><a href="/admin/filer/file/1166/change/"><img src="/static/filer/icons/file-pdf.svg" /></a></td>
+        <td class="column-name"><strong><a href="/admin/filer/file/1166/change/">antrag.pdf</a></strong></td>
+        <td class="column-size"><span class="tiny">(200 KB)</span></td>
+      </tr>
+    </tbody>
+  </table>
+</body></html>
+"""
+
+
+class FilerBrowserAndProxyTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username="admin", password="pw")
+        self.fernet_key = Fernet.generate_key().decode()
+
+    def _create_cms_session(self):
+        with override_settings(COOKIE_ENCRYPTION_KEY=self.fernet_key):
+            TargetSession.objects.create(
+                target=TargetChoice.DJANGO_CMS,
+                auth_status=AuthStatus.CONNECTED,
+                encrypted_auth_state=encrypt_auth_state(
+                    {"cookies": [{"name": "sessionid", "value": "abc", "domain": "www.feuerwehr-karlshuld.de", "path": "/"}]}
+                ),
+            )
+
+    def test_allowed_proxy_paths(self):
+        self.assertTrue(is_allowed_filer_proxy_path("/media/filer_public/63/5b/a.png"))
+        self.assertTrue(is_allowed_filer_proxy_path("/media/filer_public_thumbnails/a.webp"))
+        self.assertTrue(is_allowed_filer_proxy_path("/admin/filer/file/icon/1202/40"))
+        self.assertFalse(is_allowed_filer_proxy_path("https://evil.example/media/filer_public/a.png"))
+        self.assertFalse(is_allowed_filer_proxy_path("/media/filer_public/../secret.txt"))
+        self.assertFalse(is_allowed_filer_proxy_path("/admin/termine/termin/1/change/"))
+
+    def test_browse_filer_parses_breadcrumbs_folders_images_and_skips_non_images(self):
+        self._create_cms_session()
+        seen_paths: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen_paths.append(request.url.raw_path.decode())
+            return httpx.Response(200, text=FILER_FOLDER_HTML)
+
+        with override_settings(
+            COOKIE_ENCRYPTION_KEY=self.fernet_key,
+            TARGET_DJANGO_CMS_BASE_URL="https://www.feuerwehr-karlshuld.de",
+        ):
+            res = browse_filer(folder_id="127", transport=httpx.MockTransport(handler))
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(seen_paths, ["/admin/filer/folder/127/list/"])
+        self.assertEqual(
+            res["breadcrumbs"],
+            [
+                {"folder_id": "", "name": "Root"},
+                {"folder_id": "3", "name": "Bilder"},
+                {"folder_id": "127", "name": "0_symbolbilder"},
+            ],
+        )
+        self.assertEqual(len(res["folders"]), 1)
+        self.assertEqual(res["folders"][0]["folder_id"], "99")
+        self.assertEqual(res["folders"][0]["name"], "Subfolder")
+        # Non-image .pdf row must be filtered out
+        self.assertEqual(len(res["images"]), 1)
+        img = res["images"][0]
+        self.assertEqual(img["filer_id"], "1202")
+        self.assertEqual(img["name"], "geraetepflege.png")
+        self.assertEqual(img["media_path"], "/media/filer_public/63/5b/geraetepflege.png")
+        self.assertEqual(img["thumb_path"], "/admin/filer/file/icon/1202/40")
+        self.assertEqual(
+            img["admin_url"],
+            "https://www.feuerwehr-karlshuld.de/admin/filer/image/1202/change/",
+        )
+
+    def test_browse_filer_search_always_uses_global_root(self):
+        self._create_cms_session()
+        seen_urls: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen_urls.append(str(request.url))
+            return httpx.Response(200, text=FILER_FOLDER_HTML)
+
+        with override_settings(
+            COOKIE_ENCRYPTION_KEY=self.fernet_key,
+            TARGET_DJANGO_CMS_BASE_URL="https://www.feuerwehr-karlshuld.de",
+        ):
+            res = browse_filer(
+                folder_id="127",
+                query="geraetepflege",
+                transport=httpx.MockTransport(handler),
+            )
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(
+            seen_urls,
+            ["https://www.feuerwehr-karlshuld.de/admin/filer/folder/?q=geraetepflege"],
+        )
+        self.assertEqual(res["folder_id"], "")
+
+    def test_browse_filer_detects_expired_session(self):
+        self._create_cms_session()
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(302, headers={"Location": "/admin/login/?next=/admin/filer/folder/"})
+
+        with override_settings(
+            COOKIE_ENCRYPTION_KEY=self.fernet_key,
+            TARGET_DJANGO_CMS_BASE_URL="https://www.feuerwehr-karlshuld.de",
+        ):
+            res = browse_filer(transport=httpx.MockTransport(handler))
+
+        self.assertFalse(res["ok"])
+        self.assertTrue(res["auth_expired"])
+
+    def test_fetch_filer_proxy_returns_image_and_rejects_invalid_path(self):
+        self._create_cms_session()
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, content=PNG_BYTES, headers={"Content-Type": "image/png"})
+
+        with override_settings(
+            COOKIE_ENCRYPTION_KEY=self.fernet_key,
+            TARGET_DJANGO_CMS_BASE_URL="https://www.feuerwehr-karlshuld.de",
+        ):
+            bad = fetch_filer_proxy("/admin/login/")
+            self.assertEqual(bad[2], 400)
+
+            content, ct, status, err = fetch_filer_proxy(
+                "/media/filer_public/63/5b/geraetepflege.png",
+                transport=httpx.MockTransport(handler),
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(ct, "image/png")
+            self.assertEqual(content, PNG_BYTES)
+            self.assertEqual(err, "")
+
+    def test_filer_views_and_modal_rendered_on_profile_and_appointment(self):
+        self.client.force_login(self.user)
+
+        with patch("syncer.views.browse_filer") as mock_browse:
+            mock_browse.return_value = {
+                "ok": True,
+                "folder_id": "",
+                "query": "",
+                "breadcrumbs": [{"folder_id": "", "name": "Root"}],
+                "folders": [],
+                "images": [],
+            }
+            resp = self.client.get(reverse("filer_browse"), {"folder_id": "3"})
+            self.assertEqual(resp.status_code, 200)
+            self.assertTrue(resp.json()["ok"])
+            mock_browse.assert_called_once_with(folder_id="3", query="")
+
+        with patch("syncer.views.fetch_filer_proxy") as mock_proxy:
+            mock_proxy.return_value = (PNG_BYTES, "image/png", 200, "")
+            resp = self.client.get(
+                reverse("filer_proxy"),
+                {"path": "/media/filer_public/63/5b/geraetepflege.png"},
+            )
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(resp.content, PNG_BYTES)
+
+        appt = Appointment.objects.create(
+            google_event_id="evt-modal-1",
+            title="Gerätepflege",
+            start_at=datetime(2026, 6, 1, 18, 0, tzinfo=dt_timezone.utc),
+        )
+        appt_resp = self.client.get(reverse("appointment_detail", args=[appt.pk]))
+        self.assertContains(appt_resp, "data-filer-picker-open")
+        self.assertContains(appt_resp, "filer-picker-backdrop")
+
+        prof_resp = self.client.get(reverse("profile_create"))
+        self.assertContains(prof_resp, "data-filer-picker-open")
+        self.assertContains(prof_resp, "filer-picker-backdrop")

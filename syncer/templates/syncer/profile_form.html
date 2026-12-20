@@ -19,6 +19,12 @@
       <div class="field">
         <label for="{{ field.id_for_label }}">{{ field.label }}</label>
         {{ field }}
+        {% if field.name == "image_url" %}
+        <div class="actions-row" style="margin-top:6px;gap:6px;">
+          <button type="button" class="btn btn-sm" data-filer-picker-open data-url-target="{{ field.id_for_label }}" data-id-target="id_django_cms_filer_id">Browse / Search Media…</button>
+          <button type="button" class="btn btn-sm" data-filer-picker-clear data-url-target="{{ field.id_for_label }}" data-id-target="id_django_cms_filer_id">Clear image</button>
+        </div>
+        {% endif %}
         {% if field.help_text %}<div class="help">{{ field.help_text }}</div>{% endif %}
         {{ field.errors }}
       </div>
@@ -62,4 +68,5 @@
     {% endif %}
   </div>
 </div>
+{% include "syncer/_filer_picker_modal.html" %}
 {% endblock %}

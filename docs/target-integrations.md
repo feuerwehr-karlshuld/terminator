@@ -82,7 +82,7 @@ Classic server-rendered **Django Admin** (Django CMS + **`django-filer`** + **CK
 - `GET /admin/termine/termin/` list HTML parsing for existing-event linking (if ever needed).
 - Confirm whether `tags` / `pool` values are static and should be stored per `EventProfile`.
 
-*(Verified via `select-image.hal`: selecting an existing `django-filer` image sets `image=<filer_id>` and optional `image_text` in `#termin_form`.)*
+*(Verified via `select-image.hal`: selecting an existing `django-filer` image sets `image=<filer_id>` and optional `image_text` in `#termin_form`. Verified via `select-media-click-path.hal` and `media-search.hal`: browsing folders via `GET /admin/filer/folder/`, `GET /admin/filer/folder/<id>/list/`, `GET /admin/filer/folder/unfiled_images/`, and global search via `GET /admin/filer/folder/?q=<term>`.)*
 
 ---
 

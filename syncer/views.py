@@ -10,18 +10,23 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.files.base import ContentFile
 from django.db.models import Count, Q
-from django.http import FileResponse, Http404
+from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
 from django.utils._os import safe_join
 from django.utils.http import url_has_allowed_host_and_scheme
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_GET, require_POST
 
 from .forms import AppointmentEditForm, EventProfileForm, TargetLoginForm
 from .gcal import GCalImportError, refresh_from_gcal, update_drift_states
 from .hashing import build_payload
-from .images import clear_owner_image, download_image_for_owner
+from .images import (
+    browse_filer,
+    clear_owner_image,
+    download_image_for_owner,
+    fetch_filer_proxy,
+)
 from .models import (
     Appointment,
     EventProfile,
@@ -868,3 +873,29 @@ def serve_media_view(request, path: str):
     if not os.path.isfile(full_path):
         raise Http404("Media file not found.")
     return FileResponse(open(full_path, "rb"))
+
+
+@login_required
+@require_GET
+def filer_browse_view(request):
+    """JSON endpoint to browse django-filer folders or search globally on Feuerwehr Karlshuld."""
+    folder_id = request.GET.get("folder_id", "").strip()
+    query = request.GET.get("q", "").strip()
+    result = browse_filer(folder_id=folder_id, query=query)
+    if not result.get("ok"):
+        status = 401 if result.get("auth_expired") else 502
+        return JsonResponse(result, status=status)
+    return JsonResponse(result)
+
+
+@login_required
+@require_GET
+def filer_proxy_view(request):
+    """Proxy django-filer thumbnails and preview images using the stored django_cms session."""
+    path = request.GET.get("path", "").strip()
+    content, content_type, status, err = fetch_filer_proxy(path)
+    if content is None:
+        return HttpResponse(err or "Unavailable", status=status, content_type="text/plain")
+    resp = HttpResponse(content, content_type=content_type)
+    resp["Cache-Control"] = "private, max-age=300"
+    return resp
