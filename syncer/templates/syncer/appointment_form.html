@@ -1,0 +1,74 @@
+{% extends "syncer/base.html" %}
+{% block title %}{% if appointment %}Edit {{ appointment.title }}{% else %}New Appointment{% endif %} — terminator{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>{% if appointment %}Edit appointment: {{ appointment.title }}{% else %}New Appointment{% endif %}</h1>
+    <p class="subtitle">Creates a local appointment in terminator with the same profile &amp; sync lifecycle as Google Calendar events. Nothing is pushed live until you click Sync.</p>
+  </div>
+  <div class="actions-row">
+    {% if appointment %}
+    <a href="{% url 'appointment_detail' appointment.pk %}" class="btn">Back to details</a>
+    {% else %}
+    <a href="{% url 'appointments_list' %}" class="btn">Back to list</a>
+    {% endif %}
+  </div>
+</div>
+
+<div class="card" style="max-width:720px;">
+  <form method="post" class="form-grid">
+    {% csrf_token %}
+    {% if form.non_field_errors %}
+    <div class="alert alert-error">{{ form.non_field_errors }}</div>
+    {% endif %}
+    {% for field in form %}
+    <div class="field">
+      {% if field.field.widget.input_type == "checkbox" %}
+      <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+        {{ field }}
+        <span>{{ field.label }}</span>
+      </label>
+      {% else %}
+      <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+      {{ field }}
+      {% endif %}
+      {% if field.help_text %}<div class="help">{{ field.help_text }}</div>{% endif %}
+      {{ field.errors }}
+    </div>
+    {% endfor %}
+    <div class="actions-row">
+      <button type="submit" class="btn btn-primary">{% if appointment %}Save changes{% else %}Create appointment{% endif %}</button>
+    </div>
+  </form>
+
+  {% if appointment %}
+  <hr style="border:none;border-top:1px solid var(--border);margin:20px 0 14px;">
+  <form method="post" action="{% url 'appointment_delete' appointment.pk %}" onsubmit="return confirm('Delete manual appointment {{ appointment.title }}?');">
+    {% csrf_token %}
+    <button type="submit" class="btn btn-danger btn-sm">Delete local appointment</button>
+  </form>
+  {% endif %}
+</div>
+
+<script>
+  document.addEventListener("DOMContentLoaded", function() {
+    const allDayEl = document.getElementById("id_all_day");
+    const startTimeEl = document.getElementById("id_start_time");
+    const endTimeEl = document.getElementById("id_end_time");
+    if (!allDayEl) return;
+    function syncAllDayState() {
+      const checked = allDayEl.checked;
+      if (startTimeEl) {
+        startTimeEl.disabled = checked;
+        if (checked) startTimeEl.value = "";
+      }
+      if (endTimeEl) {
+        endTimeEl.disabled = checked;
+        if (checked) endTimeEl.value = "";
+      }
+    }
+    allDayEl.addEventListener("change", syncAllDayState);
+    syncAllDayState();
+  });
+</script>
+{% endblock %}

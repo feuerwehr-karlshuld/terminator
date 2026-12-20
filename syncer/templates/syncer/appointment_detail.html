@@ -21,6 +21,30 @@
 
 <div class="grid-2">
   <div class="card">
+    {% if appointment.is_manual %}
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+      <h2 style="margin:0;">Manual Appointment</h2>
+      <span class="badge badge-pending">Local</span>
+    </div>
+    <dl class="dl-grid">
+      <dt>Event ID</dt><dd><code>{{ appointment.google_event_id }}</code></dd>
+      <dt>Date &amp; time</dt>
+      <dd>
+        {{ appointment.start_at|date:"d.m.Y" }}
+        {% if appointment.all_day %}(all day){% else %}{{ appointment.start_at|date:"H:i" }}{% if appointment.end_at %}–{{ appointment.end_at|date:"H:i" }}{% endif %}{% endif %}
+      </dd>
+      <dt>Location</dt><dd>{{ appointment.location|default:"—" }}</dd>
+      <dt>Description</dt>
+      <dd><pre class="preview">{{ appointment.google_description|default:"(empty)" }}</pre></dd>
+    </dl>
+    <div class="actions-row" style="margin-top:14px;">
+      <a href="{% url 'appointment_edit' appointment.pk %}" class="btn btn-sm">Edit base details</a>
+      <form method="post" action="{% url 'appointment_delete' appointment.pk %}" onsubmit="return confirm('Delete manual appointment {{ appointment.title }}?');">
+        {% csrf_token %}
+        <button type="submit" class="btn btn-sm btn-danger">Delete local appointment</button>
+      </form>
+    </div>
+    {% else %}
     <h2>Google Calendar Source (read-only)</h2>
     <dl class="dl-grid">
       <dt>Event ID</dt><dd><code>{{ appointment.google_event_id }}</code></dd>
@@ -44,6 +68,7 @@
       <dt>Google description</dt>
       <dd><pre class="preview">{{ appointment.google_description|default:"(empty)" }}</pre></dd>
     </dl>
+    {% endif %}
   </div>
 
   <div class="card">
@@ -75,12 +100,16 @@
         <button type="submit" name="action" value="save_as_new_profile" class="btn">Save as new profile</button>
       </div>
     </form>
-    {% if appointment.resolved_image_file %}
+    {% if appointment.has_cached_image %}
     <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
       <div class="small muted" style="margin-bottom:6px;">
         Cached image preview ({% if appointment.has_override_image %}appointment override{% else %}from profile{% endif %}{% if appointment.resolved_django_cms_filer_id %}, Filer ID: <code>{{ appointment.resolved_django_cms_filer_id }}</code>{% endif %}):
       </div>
       <img src="{% url 'serve_media' appointment.resolved_image_file.name %}" alt="{{ appointment.resolved_image_text|default:appointment.resolved_title }}" style="max-width:280px;max-height:200px;border-radius:6px;border:1px solid var(--border);">
+    </div>
+    {% elif appointment.resolved_image_url or appointment.resolved_django_cms_filer_id %}
+    <div class="alert alert-warning" style="margin-top:14px;">
+      Image reference is set{% if appointment.resolved_django_cms_filer_id %} (Filer ID: <code>{{ appointment.resolved_django_cms_filer_id }}</code>){% endif %}, but the local cache file is missing. It will re-download automatically on sync, or you can use <a href="{% url 'data_management' %}">Export / Import &rarr; Re-download missing images</a>.
     </div>
     {% endif %}
   </div>
@@ -99,8 +128,15 @@
 
     <dl class="dl-grid">
       <dt>Connection</dt>
-      <dd><a href="{% url 'connections' %}" class="badge badge-{{ tc.session.auth_status }}">{{ tc.session.get_auth_status_display }}</a></dd>
-      <dt>Remote ID</dt><dd><code>{{ tc.state.remote_id|default:"(not created yet)" }}</code></dd>
+      <dd><a href="{% url 'connections' %}" class="badge badge-{{ tc.session.effective_auth_status }}">{{ tc.session.effective_auth_status_display }}</a>{% if tc.session.token_expiry_hint %} <span class="muted small">({{ tc.session.token_expiry_hint }})</span>{% endif %}</dd>
+      <dt>Remote ID</dt>
+      <dd>
+        {% if tc.state.remote_url %}
+        <a href="{{ tc.state.remote_url }}" target="_blank" rel="noopener"><code>{{ tc.state.remote_id }}</code> &#8599;</a>
+        {% else %}
+        <code>{{ tc.state.remote_id|default:"(not created yet)" }}</code>
+        {% endif %}
+      </dd>
       <dt>Payload hash</dt><dd><code>{{ tc.payload_hash }}</code></dd>
       <dt>Last synced</dt><dd>{{ tc.state.last_synced_at|date:"d.m.Y H:i"|default:"—" }}</dd>
       <dt>Last checked</dt><dd>{{ tc.state.last_checked_at|date:"d.m.Y H:i"|default:"—" }}</dd>
@@ -159,14 +195,27 @@
     const imgUrlEl = document.getElementById("id_override_image_url");
     const filerIdEl = document.getElementById("id_override_django_cms_filer_id");
     const imgTextEl = document.getElementById("id_override_image_text");
+    const heimatTargetEl = document.getElementById("id_override_heimat_info_target");
+    const heimatPushEl = document.getElementById("id_override_heimat_info_push");
 
     profileSelect.addEventListener("change", function() {
-      const prof = profiles[this.value] || { subtitle: "", location: "", text: "", image_url: "", django_cms_filer_id: "", image_text: "" };
+      const prof = profiles[this.value] || {
+        subtitle: "",
+        location: "",
+        text: "",
+        image_url: "",
+        django_cms_filer_id: "",
+        image_text: "",
+        heimat_info_target: "",
+        heimat_info_push: null
+      };
       if (subtitleEl) subtitleEl.value = prof.subtitle || "";
       if (locationEl) locationEl.value = prof.location || "";
       if (imgUrlEl) imgUrlEl.value = prof.image_url || "";
       if (filerIdEl) filerIdEl.value = prof.django_cms_filer_id || "";
       if (imgTextEl) imgTextEl.value = prof.image_text || "";
+      if (heimatTargetEl) heimatTargetEl.value = "";
+      if (heimatPushEl) heimatPushEl.value = "";
       if (textEl) {
         textEl.value = prof.text || "";
         if (window.tinymce) {

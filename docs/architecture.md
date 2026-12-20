@@ -185,7 +185,10 @@ Mount a single host directory to `/data` (configurable via `DATA_DIR`):
 ### Planned Container & Runtime Settings
 
 - **Listen address:** HTTP on `0.0.0.0:8000` (configurable port mapping on host/reverse proxy).
-- **Backup strategy:** Copy `/data/` (prefer SQLite `.backup` / `sqlite3` online backup API or stop container briefly so WAL state is consistent).
+- **Backup strategy:**
+  - **SQLite online backup:** `manage.py backup_db` uses Python's `sqlite3.Connection.backup()` API to snapshot `db.sqlite3` (including WAL state) under `DATA_DIR/backups/`.
+  - **Portable JSON Export / Import (`/data/`):** Exports `EventProfile`, `Appointment`, and `TargetSyncState` (excluding local media binaries and encrypted `TargetSession` secrets), supporting **Import Only Profiles** (merge/override by name, keeping local-only items) and **Import Everything** (replace all). Missing local images are re-downloaded automatically on sync or on demand.
+  - **Automatic backup schema upgrades:** `syncer/backup.py` tags exports with `version` (`EXPORT_SCHEMA_VERSION`) and `django_migration` (`VERIFIED_DJANGO_MIGRATION`), running any registered `MIGRATORS` (`v1 -> v2 -> ...`) sequentially on import. `test_backup_migration_guard` enforces keeping `VERIFIED_DJANGO_MIGRATION` and `MIGRATORS` in sync whenever new `syncer/migrations/` are added.
 - **Non-root container user:** Ensure the mounted `/data` directory is writable by the container UID/GID.
 - **Environment variables:** Canonical template lives in [.env.example](../.env.example) (copy to gitignored `.env` for deployments):
 

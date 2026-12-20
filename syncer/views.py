@@ -1,6 +1,7 @@
 """Web UI views for terminator."""
 from __future__ import annotations
 
+import json
 import os
 from datetime import datetime, time, timedelta, timezone as dt_timezone
 from zoneinfo import ZoneInfo
@@ -18,7 +19,13 @@ from django.utils._os import safe_join
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_GET, require_POST
 
-from .forms import AppointmentEditForm, EventProfileForm, TargetLoginForm
+from .backup import (
+    BackupImportError,
+    export_database_json,
+    import_database_json,
+    redownload_missing_images,
+)
+from .forms import AppointmentEditForm, EventProfileForm, ManualAppointmentForm, TargetLoginForm
 from .gcal import GCalImportError, refresh_from_gcal, update_drift_states
 from .hashing import build_payload
 from .images import (
@@ -35,9 +42,11 @@ from .models import (
     TargetSyncState,
 )
 from .services import (
+    apply_auto_match_rules_to_unassigned,
     check_target_session,
     delete_appointment_from_target,
     delete_appointments_batch,
+    dismiss_pending_delete,
     enabled_targets,
     get_or_create_session,
     propagate_profile_drift,
@@ -76,6 +85,7 @@ def _build_target_cell(appt: Appointment, target: str, states_map: dict[tuple[in
         "status": st.status if st else SyncStatus.PENDING,
         "status_label": st.get_status_display() if st else "Pending",
         "remote_id": st.remote_id if st else "",
+        "remote_url": st.remote_url if st else "",
         "last_synced_at": st.last_synced_at if st else None,
         "last_error": st.last_error if st else "",
     }
@@ -115,11 +125,16 @@ def _attach_target_states(appointments: list[Appointment], targets: list[str]) -
             heimat_cell["other_state"] = (
                 other_st if other_st and other_st.remote_id else None
             )
+        is_pending_delete = any(
+            cell is not None and cell["status"] == SyncStatus.PENDING_DELETE
+            for cell in (cms_cell, heimat_cell)
+        )
         rows.append(
             {
                 "appointment": appt,
                 "cms_cell": cms_cell,
                 "heimat_cell": heimat_cell,
+                "is_pending_delete": is_pending_delete,
             }
         )
     return rows
@@ -131,22 +146,26 @@ def appointments_list(request):
     window_start_utc = _window_start_utc()
     filter_name = request.GET.get("filter", "upcoming").strip()
     query = request.GET.get("q", "").strip()
+    profile_filter = request.GET.get("profile", "").strip()
 
     qs = Appointment.objects.select_related("profile").prefetch_related("sync_states")
     upcoming_qs = qs.filter(start_at__gte=window_start_utc)
+    needs_sync_qs = (
+        upcoming_qs.filter(sync_enabled=True)
+        .filter(
+            Q(sync_states__status=SyncStatus.OUT_OF_SYNC)
+            | Q(sync_states__isnull=True)
+            | Q(sync_states__status=SyncStatus.PENDING)
+        )
+        .distinct()
+    )
 
     if filter_name == "all":
         filtered_qs = qs
     elif filter_name == "out_of_sync":
-        filtered_qs = (
-            upcoming_qs.filter(sync_enabled=True)
-            .filter(
-                Q(sync_states__status=SyncStatus.OUT_OF_SYNC)
-                | Q(sync_states__isnull=True)
-                | Q(sync_states__status=SyncStatus.PENDING)
-            )
-            .distinct()
-        )
+        filtered_qs = needs_sync_qs
+    elif filter_name == "no_profile":
+        filtered_qs = upcoming_qs.filter(profile__isnull=True)
     elif filter_name == "errors":
         filtered_qs = qs.filter(sync_states__status=SyncStatus.ERROR).distinct()
     elif filter_name == "pending_delete":
@@ -157,6 +176,9 @@ def appointments_list(request):
         filter_name = "upcoming"
         filtered_qs = upcoming_qs
 
+    if profile_filter.isdigit():
+        filtered_qs = filtered_qs.filter(profile_id=int(profile_filter))
+
     if query:
         filtered_qs = filtered_qs.filter(
             Q(title__icontains=query)
@@ -164,16 +186,13 @@ def appointments_list(request):
             | Q(profile__name__icontains=query)
         )
 
+    total_matching = filtered_qs.count()
     appointments = list(filtered_qs.order_by("start_at", "title")[:500])
     rows = _attach_target_states(appointments, targets)
 
     stats = {
         "upcoming": upcoming_qs.count(),
-        "out_of_sync": TargetSyncState.objects.filter(
-            target__in=targets,
-            status=SyncStatus.OUT_OF_SYNC,
-            appointment__sync_enabled=True,
-        ).count(),
+        "out_of_sync": needs_sync_qs.count(),
         "synced": TargetSyncState.objects.filter(
             target__in=targets, status=SyncStatus.SYNCED
         ).count(),
@@ -202,7 +221,10 @@ def appointments_list(request):
             "profiles": profiles,
             "stats": stats,
             "filter_name": filter_name,
+            "profile_filter": profile_filter,
             "query": query,
+            "total_matching": total_matching,
+            "truncated": total_matching > 500,
             "active_nav": "appointments",
         },
     )
@@ -220,6 +242,87 @@ def _unique_profile_name(base_name: str) -> str:
         if not EventProfile.objects.filter(name=candidate).exists():
             return candidate
         idx += 1
+
+
+@login_required
+def appointment_create(request):
+    if request.method == "POST":
+        form = ManualAppointmentForm(request.POST)
+        if form.is_valid():
+            appt = form.save()
+            msg = f"Created appointment '{appt.title}'."
+            if appt.profile:
+                msg += f" Linked profile '{appt.profile.name}'."
+            messages.success(request, msg)
+            return redirect("appointment_detail", pk=appt.pk)
+    else:
+        form = ManualAppointmentForm()
+    return render(
+        request,
+        "syncer/appointment_form.html",
+        {
+            "form": form,
+            "appointment": None,
+            "active_nav": "appointments",
+        },
+    )
+
+
+@login_required
+def appointment_edit(request, pk: int):
+    appt = get_object_or_404(Appointment, pk=pk)
+    if not appt.is_manual:
+        messages.error(
+            request,
+            "Google Calendar appointments cannot have their source fields edited directly. Use Overrides on the detail page.",
+        )
+        return redirect("appointment_detail", pk=appt.pk)
+
+    if request.method == "POST":
+        form = ManualAppointmentForm(request.POST, instance=appt)
+        if form.is_valid():
+            appt = form.save()
+            changed = update_drift_states(appt)
+            msg = f"Updated appointment '{appt.title}'."
+            if changed:
+                msg += f" Marked {changed} target(s) as out of sync."
+            messages.success(request, msg)
+            return redirect("appointment_detail", pk=appt.pk)
+    else:
+        form = ManualAppointmentForm(instance=appt)
+    return render(
+        request,
+        "syncer/appointment_form.html",
+        {
+            "form": form,
+            "appointment": appt,
+            "active_nav": "appointments",
+        },
+    )
+
+
+@login_required
+@require_POST
+def appointment_delete(request, pk: int):
+    appt = get_object_or_404(Appointment, pk=pk)
+    if not appt.is_manual:
+        messages.error(
+            request,
+            "Only manually created appointments can be deleted locally.",
+        )
+        return redirect("appointment_detail", pk=appt.pk)
+
+    if appt.sync_states.exclude(remote_id="").exists():
+        messages.error(
+            request,
+            "Delete this appointment from target websites first before deleting it locally.",
+        )
+        return redirect("appointment_detail", pk=appt.pk)
+
+    title = appt.title
+    appt.delete()
+    messages.success(request, f"Deleted manual appointment '{title}'.")
+    return redirect("appointments_list")
 
 
 @login_required
@@ -636,6 +739,20 @@ def bulk_action_view(request):
             request,
             f"Re-enabled sync for {len(appointments)} appointment(s).",
         )
+    elif action == "dismiss_pending_delete":
+        cleared, skipped_remote = dismiss_pending_delete(appointments)
+        if cleared:
+            messages.success(
+                request,
+                f"Dismissed {cleared} pending-delete target state(s) without remote entries.",
+            )
+        if skipped_remote:
+            messages.warning(
+                request,
+                f"Skipped {skipped_remote} target state(s) that still have a remote_id — delete from target first.",
+            )
+        if not cleared and not skipped_remote:
+            messages.info(request, "No pending-delete states found on selected appointments.")
     elif action == "delete_selected":
         summary = delete_appointments_batch(appointments)
         if summary.deleted:
@@ -899,3 +1016,129 @@ def filer_proxy_view(request):
     resp = HttpResponse(content, content_type=content_type)
     resp["Cache-Control"] = "private, max-age=300"
     return resp
+
+
+@login_required
+@require_POST
+def profiles_apply_rules_view(request):
+    matched, drift_changed = apply_auto_match_rules_to_unassigned()
+    if matched:
+        messages.success(
+            request,
+            f"Matched {matched} unassigned appointment(s) to profiles ({drift_changed} target(s) marked out of sync).",
+        )
+    else:
+        messages.info(request, "No unassigned appointments matched any profile auto-match rules.")
+    return redirect("profiles_list")
+
+
+def _missing_media_count() -> int:
+    missing = 0
+    for prof in EventProfile.objects.all():
+        if (prof.image_url or prof.django_cms_filer_id) and not prof.has_cached_image:
+            missing += 1
+    for appt in Appointment.objects.all():
+        if appt.override_image_url or appt.override_django_cms_filer_id:
+            if not (appt.override_image_file and os.path.isfile(appt.override_image_file.path)):
+                missing += 1
+    return missing
+
+
+@login_required
+def data_management_view(request):
+    cms_session = get_or_create_session(TargetChoice.DJANGO_CMS)
+    return render(
+        request,
+        "syncer/data_management.html",
+        {
+            "profile_count": EventProfile.objects.count(),
+            "appointment_count": Appointment.objects.count(),
+            "sync_state_count": TargetSyncState.objects.count(),
+            "missing_media_count": _missing_media_count(),
+            "cms_connected": bool(cms_session.encrypted_auth_state),
+            "active_nav": "data",
+        },
+    )
+
+
+@login_required
+@require_GET
+def export_data_view(request):
+    payload = export_database_json()
+    stamp = timezone.localtime(timezone.now()).strftime("%Y%m%d-%H%M%S")
+    resp = HttpResponse(
+        json.dumps(payload, indent=2, ensure_ascii=False),
+        content_type="application/json; charset=utf-8",
+    )
+    resp["Content-Disposition"] = f'attachment; filename="terminator-export-{stamp}.json"'
+    return resp
+
+
+@login_required
+@require_POST
+def import_data_view(request):
+    mode = request.POST.get("import_mode", "").strip()
+    uploaded = request.FILES.get("backup_file")
+    if not uploaded:
+        messages.error(request, "Choose a JSON backup file to import.")
+        return redirect("data_management")
+    try:
+        raw_bytes = uploaded.read()
+        data = json.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        messages.error(request, f"Invalid JSON file: {exc}")
+        return redirect("data_management")
+
+    try:
+        res = import_database_json(data, mode=mode)
+    except BackupImportError as exc:
+        messages.error(request, f"Import failed: {exc}")
+        return redirect("data_management")
+
+    if res.upgraded_from_version is not None:
+        messages.info(
+            request,
+            f"Automatically migrated backup schema from v{res.upgraded_from_version} to current format.",
+        )
+
+    if res.mode == "replace_all":
+        messages.success(
+            request,
+            f"Full import complete: {res.profiles_created} profile(s), "
+            f"{res.appointments_imported} appointment(s), "
+            f"{res.sync_states_imported} sync state(s) restored.",
+        )
+    else:
+        messages.success(
+            request,
+            f"Profile import complete: {res.profiles_updated} updated, "
+            f"{res.profiles_created} added (local-only profiles preserved; "
+            f"{res.drift_marked} target(s) marked out of sync).",
+        )
+
+    if request.POST.get("redownload_images") == "1":
+        dl_res = redownload_missing_images()
+        if dl_res.downloaded:
+            messages.success(request, f"Re-downloaded {dl_res.downloaded} missing image(s).")
+        if dl_res.failed:
+            messages.warning(
+                request,
+                f"{dl_res.failed} image(s) could not be downloaded now (they will re-download automatically on sync once Feuerwehr Karlshuld is signed in).",
+            )
+    return redirect("data_management")
+
+
+@login_required
+@require_POST
+def redownload_images_view(request):
+    dl_res = redownload_missing_images()
+    if dl_res.downloaded:
+        messages.success(request, f"Re-downloaded {dl_res.downloaded} missing image(s).")
+    if dl_res.failed:
+        messages.warning(
+            request,
+            f"{dl_res.failed} image(s) failed to download: {'; '.join(dl_res.errors[:3])}",
+        )
+    if not dl_res.downloaded and not dl_res.failed:
+        messages.info(request, "All referenced images are already cached locally.")
+    return redirect("data_management")

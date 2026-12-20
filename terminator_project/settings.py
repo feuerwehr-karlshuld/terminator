@@ -186,6 +186,9 @@ TARGET_JSON_API_ENABLED = _env_bool("TARGET_JSON_API_ENABLED", default=True)
 TARGET_JSON_API_BASE_URL = os.environ.get(
     "TARGET_JSON_API_BASE_URL", "https://heimatinfo-api-platform.azurewebsites.net"
 ).rstrip("/")
+TARGET_JSON_API_REFRESH_PATH = os.environ.get(
+    "TARGET_JSON_API_REFRESH_PATH", ""
+).strip()
 TARGET_JSON_API_ORIGIN = os.environ.get(
     "TARGET_JSON_API_ORIGIN", "https://www.heimat-info.de"
 ).rstrip("/")

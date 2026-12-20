@@ -327,11 +327,13 @@ def refresh_from_ics_bytes(
         ).astimezone(dt_timezone.utc)
 
         missing_qs = Appointment.objects.filter(
+            source=Appointment.SOURCE_GCAL,
             start_at__gte=window_start_utc,
             start_at__lte=window_end_utc,
         ).exclude(google_event_id__in=seen_ids)
 
         existing_synced_count = TargetSyncState.objects.filter(
+            appointment__source=Appointment.SOURCE_GCAL,
             appointment__start_at__gte=window_start_utc,
             appointment__start_at__lte=window_end_utc,
         ).exclude(remote_id="").count()

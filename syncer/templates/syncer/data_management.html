@@ -1,0 +1,86 @@
+{% extends "syncer/base.html" %}
+{% block title %}Export / Import — terminator{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Export &amp; Import</h1>
+    <p class="subtitle">Portable JSON backup of Event Profiles, Appointments, and Sync States (media files and target credentials are excluded).</p>
+  </div>
+</div>
+
+<div class="grid-2">
+  <div class="card">
+    <h2>Export Database (JSON)</h2>
+    <p class="small muted">
+      Downloads all <strong>{{ profile_count }}</strong> event profile(s), <strong>{{ appointment_count }}</strong> appointment(s),
+      and <strong>{{ sync_state_count }}</strong> sync state(s) as a portable JSON file.
+      Cached image files and target session tokens are not included.
+    </p>
+    <div class="actions-row" style="margin-top:12px;">
+      <a href="{% url 'export_data' %}" class="btn btn-primary">Download JSON export</a>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Missing Cached Images</h2>
+    <p class="small muted">
+      Image references (Filer IDs &amp; URLs) are preserved across exports. Missing local cache files are downloaded automatically on sync, or you can fetch them now
+      ({{ missing_media_count }} missing locally).
+    </p>
+    <form method="post" action="{% url 'redownload_images' %}" style="margin-top:12px;">
+      {% csrf_token %}
+      <button type="submit" class="btn"{% if not cms_connected %} title="Sign in to Feuerwehr Karlshuld on Connections first"{% endif %}>
+        Re-download missing images{% if missing_media_count %} ({{ missing_media_count }}){% endif %}
+      </button>
+    </form>
+  </div>
+</div>
+
+<div class="grid-2" style="margin-top:16px;">
+  <div class="card">
+    <h2>Import Only Profiles</h2>
+    <p class="small muted">
+      Overrides matching local profiles from the backup (matched by name), adds unknown profiles from the backup, and
+      <strong>leaves local-only profiles, appointments, and sync states intact</strong>.
+    </p>
+    <form method="post" action="{% url 'import_data' %}" enctype="multipart/form-data" class="form-grid" style="margin-top:12px;">
+      {% csrf_token %}
+      <input type="hidden" name="import_mode" value="profiles_only">
+      <div class="field">
+        <label for="id_backup_file_profiles">Backup JSON file</label>
+        <input id="id_backup_file_profiles" type="file" name="backup_file" accept=".json,application/json" required>
+      </div>
+      <label class="small" style="display:flex;align-items:center;gap:6px;">
+        <input type="checkbox" name="redownload_images" value="1"{% if cms_connected %} checked{% endif %}>
+        Re-download missing profile images after import
+      </label>
+      <div class="actions-row">
+        <button type="submit" class="btn btn-accent">Import profiles</button>
+      </div>
+    </form>
+  </div>
+
+  <div class="card">
+    <h2>Import Everything (Replace All)</h2>
+    <p class="small muted">
+      <strong>Overrides the entire local database</strong> from the backup (profiles, appointments, and sync states) and
+      <strong>drops all local-only datapoints</strong>.
+    </p>
+    <form method="post" action="{% url 'import_data' %}" enctype="multipart/form-data" class="form-grid" style="margin-top:12px;" onsubmit="return confirm('Replace the ENTIRE local database (profiles, appointments, and sync states) with this backup? Local-only items will be dropped.');">
+      {% csrf_token %}
+      <input type="hidden" name="import_mode" value="replace_all">
+      <div class="field">
+        <label for="id_backup_file_all">Backup JSON file</label>
+        <input id="id_backup_file_all" type="file" name="backup_file" accept=".json,application/json" required>
+      </div>
+      <label class="small" style="display:flex;align-items:center;gap:6px;">
+        <input type="checkbox" name="redownload_images" value="1"{% if cms_connected %} checked{% endif %}>
+        Re-download missing images after import
+      </label>
+      <div class="actions-row">
+        <button type="submit" class="btn btn-danger">Replace entire database</button>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}

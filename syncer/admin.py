@@ -27,8 +27,8 @@ class TargetSyncStateInline(admin.TabularInline):
 
 @admin.register(Appointment)
 class AppointmentAdmin(admin.ModelAdmin):
-    list_display = ("title", "start_at", "all_day", "profile", "source_status", "sync_enabled")
-    list_filter = ("source_status", "missing_from_source", "sync_enabled", "profile")
+    list_display = ("title", "start_at", "all_day", "source", "profile", "source_status", "sync_enabled")
+    list_filter = ("source", "source_status", "missing_from_source", "sync_enabled", "profile")
     search_fields = ("title", "location", "google_event_id")
     inlines = [TargetSyncStateInline]
 

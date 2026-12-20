@@ -7,6 +7,10 @@
     <p class="subtitle">Reusable descriptions and target taxonomy shared across recurring series and related single events.</p>
   </div>
   <div class="actions-row">
+    <form method="post" action="{% url 'profiles_apply_rules' %}">
+      {% csrf_token %}
+      <button type="submit" class="btn">Apply auto-match rules</button>
+    </form>
     <a href="{% url 'profile_create' %}" class="btn btn-primary">New profile</a>
   </div>
 </div>
