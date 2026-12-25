@@ -114,7 +114,10 @@ Single-page web app on `https://www.heimat-info.de` calling a REST/JSON backend 
       }
       ```
   - **Request auth header:** `Authorization: Bearer <accessToken>` (exact header was stripped by DevTools HAR sanitization — confirm during adapter spike).
-  - **Token lifetime:** `accessToken` expires in **~30 minutes**; `refreshToken` expires in **~30 days**. Persisting both inside `Fernet`-encrypted `TargetSession.encrypted_auth_state` preserves Option A (zero stored passwords) while letting users stay connected for ~30 days once the refresh endpoint is verified.
+  - **Token lifetime & refresh:** `accessToken` expires in **~30 minutes**; `refreshToken` expires in **~30 days**. Persisting both inside `Fernet`-encrypted `TargetSession.encrypted_auth_state` preserves Option A (zero stored passwords) while letting users stay connected for ~30 days via automatic refresh:
+    - `POST /appuserauthentication/refresh-tokens/<refreshToken>/refresh` (verified via `open-after-inactivity.hal`; empty body / `Content-Length: 0`, no `Authorization` header required, standard `Origin`/`Referer`/`caller*` headers).
+    - Response (`200`, `application/json`): same schema as login (`userId`, `organizationIds`, `favoriteOrganizationId`, `type: "Success"`, new `accessToken`, rotated `refreshToken`, and `refreshTokenValidUntil`).
+    - Configured via `TARGET_JSON_API_REFRESH_PATH` (default `/appuserauthentication/refresh-tokens/{refresh_token}/refresh`).
 - **Auth probe:** `GET /appusers/<userId>/organizations` (or `GET /organizations/<organizationId>`) → expect `200`.
   - **Organization ID:** Read from login response `organizationIds` (configurable via `TARGET_JSON_API_ORGANIZATION_ID` or `TARGET_JSON_API_JUGEND_ORGANIZATION_ID` if an account belongs to multiple organizations).
   - **Multiple heimat-info.de accounts:** `terminator` supports two independent `TargetSession` entries (`json_api` for **Feuerwehr Karlshuld** and `json_api_jugend` for **Jugendfeuerwehr**). Each appointment syncs to `django_cms` plus **one** selected heimat-info.de account (default: Feuerwehr Karlshuld), configurable per `EventProfile` and overridable per `Appointment`.
@@ -179,7 +182,6 @@ Single-page web app on `https://www.heimat-info.de` calling a REST/JSON backend 
      → returns `200` JSON attachment object with its server-assigned `id`.
 
 ### Still TBD for `json_api`
-- **Token refresh endpoint** (capture network call when `accessToken` refreshes after ~30 minutes).
 - Confirm `DELETE /attachments/<id>` behavior when replacing or removing an image on an existing post.
 - Confirm `Authorization: Bearer <accessToken>` header scheme and whether `callertype`/`callerversion` headers are enforced by the API.
 - Confirm whether `externalId` is persisted cleanly and whether `postType` filter should include `Event` when listing existing appointments.
@@ -195,4 +197,3 @@ To finish both adapters completely, please capture (same sanitization rules):
    - Open the `Termin` list page (`/admin/termine/termin/`) if not already captured cleanly.
 2. **`har/www.heimat-info.de/`**
    - Create and update a test event **with image(s)** attached (and remove an image on update).
-   - Capture one automatic **token refresh** request (after leaving the tab open >30 minutes and triggering an action).

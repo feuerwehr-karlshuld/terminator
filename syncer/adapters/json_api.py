@@ -8,6 +8,7 @@ import os
 import uuid
 from datetime import datetime, timedelta, timezone as dt_timezone
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 from django.conf import settings
@@ -302,18 +303,30 @@ class JsonApiAdapter(TargetAdapter):
         if refresh_exp is not None and refresh_exp <= timezone.now():
             return LoginResult(ok=False, error="Refresh token expired; sign in again.")
 
-        path = self.refresh_path if self.refresh_path.startswith("/") else f"/{self.refresh_path}"
+        uses_path_token = "{refresh_token}" in self.refresh_path
+        raw_path = (
+            self.refresh_path.replace("{refresh_token}", quote(refresh_token, safe=""))
+            if uses_path_token
+            else self.refresh_path
+        )
+        path = raw_path if raw_path.startswith("/") else f"/{raw_path}"
         try:
             with self._make_client() as client:
-                resp = client.post(
-                    path,
-                    json={
-                        "refreshToken": refresh_token,
-                        "accessToken": auth_state.get("accessToken", ""),
-                    },
-                )
+                if uses_path_token:
+                    resp = client.post(path)
+                else:
+                    resp = client.post(
+                        path,
+                        json={
+                            "refreshToken": refresh_token,
+                            "accessToken": auth_state.get("accessToken", ""),
+                        },
+                    )
         except httpx.HTTPError as exc:
-            return LoginResult(ok=False, error=f"Network error refreshing token: {exc}")
+            return LoginResult(
+                ok=False,
+                error=f"Network error refreshing token: {redact_text(str(exc), extra_secrets=(refresh_token,))}",
+            )
 
         if resp.status_code in (401, 403):
             return LoginResult(
@@ -323,12 +336,18 @@ class JsonApiAdapter(TargetAdapter):
         if resp.status_code >= 400:
             return LoginResult(
                 ok=False,
-                error=f"Token refresh failed (HTTP {resp.status_code}): {redact_text(resp.text[:300])}",
+                error=f"Token refresh failed (HTTP {resp.status_code}): {redact_text(resp.text[:300], extra_secrets=(refresh_token,))}",
             )
         try:
             data = resp.json()
         except ValueError:
             return LoginResult(ok=False, error="Token refresh returned invalid JSON.")
+
+        if "type" in data and data.get("type") != "Success":
+            return LoginResult(
+                ok=False,
+                error=f"Token refresh failed (response type: {data.get('type', 'unknown')}).",
+            )
 
         new_access = data.get("accessToken", "")
         if not new_access:
@@ -365,8 +384,7 @@ class JsonApiAdapter(TargetAdapter):
         if token_exp is not None and token_exp <= now + timedelta(seconds=60):
             return AuthCheckResult(
                 status=AuthStatus.EXPIRED,
-                error="Access token expired (~30m TTL). Please sign in again on Connections "
-                "(token-refresh endpoint is not yet captured).",
+                error="Access token expired (~30m TTL). Please sign in again on Connections.",
                 token_expires_at=token_exp,
                 refresh_expires_at=refresh_exp,
             )

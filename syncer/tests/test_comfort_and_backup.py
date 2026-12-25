@@ -207,6 +207,59 @@ class ComfortAndBackupTests(TestCase):
         self.assertEqual(decrypted["accessToken"], new_jwt)
         self.assertEqual(decrypted["refreshToken"], "new-refresh-tok")
 
+    @override_settings(COOKIE_ENCRYPTION_KEY="MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=")
+    def test_json_api_default_refresh_token_path_endpoint(self):
+        import base64
+
+        payload_b64 = base64.urlsafe_b64encode(
+            json.dumps({"exp": int((self.now + timedelta(minutes=30)).timestamp())}).encode()
+        ).decode().rstrip("=")
+        new_jwt = f"hdr.{payload_b64}.sig"
+        seen = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen["path"] = request.url.path
+            seen["method"] = request.method
+            seen["body"] = request.content
+            if request.url.path == "/appuserauthentication/refresh-tokens/old-refresh-uuid/refresh":
+                return httpx.Response(
+                    200,
+                    json={
+                        "userId": "user-1",
+                        "organizationIds": ["org-1"],
+                        "favoriteOrganizationId": None,
+                        "type": "Success",
+                        "accessToken": new_jwt,
+                        "refreshToken": "rotated-refresh-uuid",
+                        "refreshTokenValidUntil": (self.now + timedelta(days=30)).isoformat(),
+                    },
+                )
+            return httpx.Response(404)
+
+        adapter = JsonApiAdapter(
+            target=TargetChoice.JSON_API,
+            transport=httpx.MockTransport(handler),
+        )
+        res = adapter.refresh_auth(
+            {
+                "accessToken": "old-expired",
+                "refreshToken": "old-refresh-uuid",
+                "refreshTokenValidUntil": (self.now + timedelta(days=10)).isoformat(),
+                "organizationId": "org-1",
+                "userId": "user-1",
+            }
+        )
+        self.assertIsNotNone(res)
+        self.assertTrue(res.ok, res.error)
+        self.assertEqual(seen["method"], "POST")
+        self.assertEqual(
+            seen["path"],
+            "/appuserauthentication/refresh-tokens/old-refresh-uuid/refresh",
+        )
+        self.assertEqual(seen["body"], b"")
+        self.assertEqual(res.auth_state["accessToken"], new_jwt)
+        self.assertEqual(res.auth_state["refreshToken"], "rotated-refresh-uuid")
+
     def test_export_and_split_import_modes(self):
         p1 = EventProfile.objects.create(
             name="Profile A",

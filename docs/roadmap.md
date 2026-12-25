@@ -29,6 +29,7 @@ Living list of completed features, current work, and planned enhancements for `t
 - [x] **Automated tests:** Unit tests covering crypto, redaction, hashing, `.ics` import/drift/safety guard, mocked target adapters, services, `initadmin`, and view rendering.
 - [x] **Live milestone:** Verified appointment creation on **both** `www.feuerwehr-karlshuld.de` and `www.heimat-info.de`.
 - [x] **Robust partial-failure error handling & batch remote existence check:** Failed/aborted target syncs (e.g. expired `heimat-info.de` token while `django_cms` succeeds) mark affected target states as `error` and keep appointments in **Needs sync**. Added **Check remote** (all targets), per-target **Check** buttons in column headers, and **Check selected** bulk action to verify remote existence (`GET /admin/termine/termin/<id>/change/` and `GET /posts/<id>`) without comparing contents, clearing missing `remote_id`s and marking them `out_of_sync` for re-sync.
+- [x] **Automatic `heimat-info.de` JWT token refresh:** Verified `POST /appuserauthentication/refresh-tokens/<refreshToken>/refresh` via `open-after-inactivity.hal` (empty POST body, returns rotated `refreshToken` + new `accessToken`), enabled by default via `TARGET_JSON_API_REFRESH_PATH`.
 
 ---
 
@@ -37,7 +38,6 @@ Living list of completed features, current work, and planned enhancements for `t
 - [-] **Live smoke test remaining lifecycle actions** on both targets: update an existing `terminator`-created appointment, verify remote existence, and delete a test appointment.
 - [-] **Verify `heimat-info.de` `externalId` persistence** and `disablePushNotifications` behavior on live updates.
 - [-] **Verify `feuerwehr-karlshuld.de` rendering** of `body_text` HTML, `description_text`, `slug`, `tags`, and `pool` on the live site (and refine field mappings if needed).
-- [-] **Automatic `heimat-info.de` JWT token refresh:** Capture follow-up sanitized HAR for the refresh endpoint so users stay connected for ~30 days (using encrypted `refreshToken`, still zero stored passwords). Manual re-login in **Connections** is sufficient for v1.
 - [-] **Scheduled Google Calendar refresh:** Optional cron / systemd timer (or in-container scheduler) running `refresh_calendar` periodically (never auto-syncs to targets).
 - [-] **Appointments UI polish:** Select-all checkbox, inline profile quick-assign dropdown, per-target sync buttons directly in the list view, and clearer `pending_delete` confirmation workflow.
 - [-] **Sync audit log:** Lightweight history table recording who triggered sync/delete actions, when, target, and outcome (redacted).

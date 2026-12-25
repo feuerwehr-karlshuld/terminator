@@ -202,7 +202,8 @@ TARGET_JSON_API_BASE_URL = os.environ.get(
     "TARGET_JSON_API_BASE_URL", "https://heimatinfo-api-platform.azurewebsites.net"
 ).rstrip("/")
 TARGET_JSON_API_REFRESH_PATH = os.environ.get(
-    "TARGET_JSON_API_REFRESH_PATH", ""
+    "TARGET_JSON_API_REFRESH_PATH",
+    "/appuserauthentication/refresh-tokens/{refresh_token}/refresh",
 ).strip()
 TARGET_JSON_API_ORIGIN = os.environ.get(
     "TARGET_JSON_API_ORIGIN", "https://www.heimat-info.de"
