@@ -706,6 +706,85 @@ class ServiceAndViewTests(TestCase):
         )
         self.assertRedirects(resp, reverse("appointment_detail", args=[self.appt.pk]))
 
+    def test_connections_page_refreshes_heimat_info_tokens_on_open(self):
+        from syncer.crypto import decrypt_auth_state, encrypt_auth_state
+
+        cms_adapter = _FakeAdapter()
+        cms_adapter.refresh_auth = MagicMock(side_effect=AssertionError("django_cms must not refresh"))
+
+        new_exp = timezone.now() + timedelta(minutes=30)
+        new_refresh_exp = timezone.now() + timedelta(days=30)
+
+        api_adapter = _FakeAdapter()
+        api_adapter.refresh_auth = MagicMock(
+            return_value=LoginResult(
+                ok=True,
+                auth_state={
+                    "accessToken": "new-access-ffw",
+                    "refreshToken": "new-refresh-ffw",
+                    "organizationId": "org-ffw",
+                },
+                token_expires_at=new_exp,
+                refresh_expires_at=new_refresh_exp,
+            )
+        )
+
+        jugend_adapter = _FakeAdapter()
+        jugend_adapter.refresh_auth = MagicMock(
+            return_value=LoginResult(
+                ok=False,
+                error="Refresh token expired; sign in again.",
+            )
+        )
+
+        TargetSession.objects.create(
+            target=TargetChoice.DJANGO_CMS,
+            encrypted_auth_state=encrypt_auth_state({"cookies": [{"name": "sid", "value": "1"}]}),
+            auth_status=AuthStatus.CONNECTED,
+        )
+        TargetSession.objects.create(
+            target=TargetChoice.JSON_API,
+            encrypted_auth_state=encrypt_auth_state(
+                {"accessToken": "old-access", "refreshToken": "old-refresh", "organizationId": "org-ffw"}
+            ),
+            auth_status=AuthStatus.CONNECTED,
+            token_expires_at=timezone.now() - timedelta(minutes=5),
+        )
+        TargetSession.objects.create(
+            target=TargetChoice.JSON_API_JUGEND,
+            encrypted_auth_state=encrypt_auth_state(
+                {"accessToken": "old-jugend", "refreshToken": "expired-refresh", "organizationId": "org-jf"}
+            ),
+            auth_status=AuthStatus.CONNECTED,
+            token_expires_at=timezone.now() - timedelta(minutes=5),
+        )
+
+        adapters = {
+            TargetChoice.DJANGO_CMS: cms_adapter,
+            TargetChoice.JSON_API: api_adapter,
+            TargetChoice.JSON_API_JUGEND: jugend_adapter,
+        }
+
+        self.client.force_login(self.user)
+        with patch("syncer.services.get_adapter", side_effect=lambda t: adapters[t]):
+            resp = self.client.get(reverse("connections"))
+
+        self.assertEqual(resp.status_code, 200)
+        cms_adapter.refresh_auth.assert_not_called()
+        api_adapter.refresh_auth.assert_called_once()
+        jugend_adapter.refresh_auth.assert_called_once()
+
+        ffw_session = TargetSession.objects.get(target=TargetChoice.JSON_API)
+        self.assertEqual(ffw_session.auth_status, AuthStatus.CONNECTED)
+        self.assertEqual(ffw_session.last_error, "")
+        self.assertEqual(decrypt_auth_state(ffw_session.encrypted_auth_state)["accessToken"], "new-access-ffw")
+        self.assertGreater(ffw_session.token_expires_at, timezone.now())
+
+        jf_session = TargetSession.objects.get(target=TargetChoice.JSON_API_JUGEND)
+        self.assertEqual(jf_session.auth_status, AuthStatus.EXPIRED)
+        self.assertIn("Refresh token expired", jf_session.last_error)
+        self.assertContains(resp, "Refresh token expired; sign in again.")
+
 
 class AppVersionTests(TestCase):
     def setUp(self):

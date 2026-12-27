@@ -135,6 +135,77 @@ def check_target_session(target: str) -> TargetSession:
     return session
 
 
+def refresh_target_session(target: str) -> TargetSession:
+    """Refresh the stored token for a heimat-info target if signed in."""
+    session = get_or_create_session(target)
+    if not is_json_api_target(target) or not session.encrypted_auth_state:
+        return session
+
+    now = timezone.now()
+    try:
+        auth_state = decrypt_auth_state(session.encrypted_auth_state)
+    except CryptoConfigError as exc:
+        session.auth_status = AuthStatus.ERROR
+        session.last_error = str(exc)
+        session.last_verified_at = now
+        session.save(
+            update_fields=["auth_status", "last_error", "last_verified_at", "updated_at"]
+        )
+        return session
+
+    adapter = get_adapter(target)
+    refresh_fn = getattr(adapter, "refresh_auth", None)
+    if refresh_fn is None:
+        return session
+
+    refreshed = refresh_fn(auth_state)
+    if refreshed is None:
+        return session
+
+    if refreshed.ok:
+        try:
+            encrypted = encrypt_auth_state(refreshed.auth_state)
+        except CryptoConfigError as exc:
+            session.auth_status = AuthStatus.ERROR
+            session.last_error = str(exc)
+            session.last_verified_at = now
+            session.save(
+                update_fields=["auth_status", "last_error", "last_verified_at", "updated_at"]
+            )
+            return session
+
+        session.encrypted_auth_state = encrypted
+        session.auth_status = AuthStatus.CONNECTED
+        session.token_expires_at = refreshed.token_expires_at or session.token_expires_at
+        session.refresh_expires_at = refreshed.refresh_expires_at or session.refresh_expires_at
+        session.last_verified_at = now
+        session.last_error = ""
+        session.save(
+            update_fields=[
+                "encrypted_auth_state",
+                "auth_status",
+                "token_expires_at",
+                "refresh_expires_at",
+                "last_verified_at",
+                "last_error",
+                "updated_at",
+            ]
+        )
+        return session
+
+    err_lower = (refreshed.error or "").lower()
+    if "expired" in err_lower or "401/403" in err_lower or "no refresh token" in err_lower:
+        session.auth_status = AuthStatus.EXPIRED
+    else:
+        session.auth_status = AuthStatus.ERROR
+    session.last_error = refreshed.error
+    session.last_verified_at = now
+    session.save(
+        update_fields=["auth_status", "last_error", "last_verified_at", "updated_at"]
+    )
+    return session
+
+
 def sign_out_target(target: str) -> None:
     session = get_or_create_session(target)
     session.encrypted_auth_state = b""

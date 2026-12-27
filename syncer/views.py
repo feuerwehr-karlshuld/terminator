@@ -49,7 +49,9 @@ from .services import (
     dismiss_pending_delete,
     enabled_targets,
     get_or_create_session,
+    is_json_api_target,
     propagate_profile_drift,
+    refresh_target_session,
     sign_in_target,
     sign_out_target,
     sync_appointment_to_target,
@@ -996,7 +998,11 @@ def connections_view(request):
     next_url = _safe_next_url(request, "")
     cards = []
     for target in targets:
-        session = get_or_create_session(target)
+        session = (
+            refresh_target_session(target)
+            if is_json_api_target(target)
+            else get_or_create_session(target)
+        )
         base_url = (
             settings.TARGET_DJANGO_CMS_BASE_URL
             if target == TargetChoice.DJANGO_CMS
