@@ -263,6 +263,7 @@ class ComfortAndBackupTests(TestCase):
     def test_export_and_split_import_modes(self):
         p1 = EventProfile.objects.create(
             name="Profile A",
+            override_title="Title A",
             subtitle="Sub A",
             image_url="https://www.feuerwehr-karlshuld.de/admin/filer/image/12/change/",
             django_cms_filer_id="12",
@@ -289,6 +290,7 @@ class ComfortAndBackupTests(TestCase):
         self.assertEqual(len(exported["sync_states"]), 1)
 
         # Modify local DB: add local-only profile & appointment, change Profile A
+        p1.override_title = "Local Title Modified"
         p1.subtitle = "Local Modified"
         p1.save()
         EventProfile.objects.create(name="Local Only Profile", subtitle="Keep me")
@@ -303,6 +305,7 @@ class ComfortAndBackupTests(TestCase):
         res_prof = import_database_json(exported, mode="profiles_only")
         self.assertEqual(res_prof.profiles_updated, 1)
         self.assertEqual(res_prof.profiles_created, 1)
+        self.assertEqual(EventProfile.objects.get(name="Profile A").override_title, "Title A")
         self.assertEqual(EventProfile.objects.get(name="Profile A").subtitle, "Sub A")
         self.assertTrue(EventProfile.objects.filter(name="Profile B").exists())
         self.assertTrue(EventProfile.objects.filter(name="Local Only Profile").exists())

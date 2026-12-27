@@ -373,6 +373,7 @@ def appointment_detail(request, pk: int):
                         )
                     new_profile = EventProfile.objects.create(
                         name=profile_name,
+                        override_title=draft.override_title.strip(),
                         subtitle=draft.resolved_subtitle,
                         location=draft.resolved_location,
                         text=draft.resolved_text,
@@ -398,6 +399,7 @@ def appointment_detail(request, pk: int):
                         download_image_for_owner(new_profile, is_override=False)
 
                     draft.profile = new_profile
+                    draft.override_title = ""
                     draft.override_subtitle = ""
                     draft.override_location = ""
                     draft.override_text = ""
@@ -425,6 +427,7 @@ def appointment_detail(request, pk: int):
                 else:
                     old_prof_url = target_profile.image_url
                     old_prof_filer_id = target_profile.django_cms_filer_id
+                    target_profile.override_title = draft.override_title.strip()
                     target_profile.subtitle = draft.resolved_subtitle
                     target_profile.location = draft.resolved_location
                     target_profile.text = draft.resolved_text
@@ -468,6 +471,7 @@ def appointment_detail(request, pk: int):
                         clear_owner_image(target_profile, is_override=False)
                         target_profile.save()
 
+                    draft.override_title = ""
                     draft.override_subtitle = ""
                     draft.override_location = ""
                     draft.override_text = ""
@@ -489,6 +493,8 @@ def appointment_detail(request, pk: int):
                 old_ov_filer_id = appt.override_django_cms_filer_id
                 draft = form.save(commit=False)
                 if draft.profile:
+                    if draft.override_title.strip() == draft.profile.override_title.strip():
+                        draft.override_title = ""
                     if draft.override_subtitle.strip() == draft.profile.subtitle.strip():
                         draft.override_subtitle = ""
                     if draft.override_location.strip() == draft.profile.location.strip():
@@ -573,6 +579,7 @@ def appointment_detail(request, pk: int):
 
     profiles_data = {
         str(p.pk): {
+            "override_title": p.override_title,
             "subtitle": p.subtitle,
             "location": p.location,
             "text": p.text,

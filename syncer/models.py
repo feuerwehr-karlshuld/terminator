@@ -63,6 +63,11 @@ class EventProfile(models.Model):
     """Reusable metadata profile shared across recurring and related single events."""
 
     name = models.CharField(max_length=120, unique=True)
+    override_title = models.CharField(
+        max_length=255,
+        blank=True,
+        help_text="Optional title override (leave blank to use the Google Calendar title).",
+    )
     subtitle = models.CharField(max_length=255, blank=True)
     location = models.CharField(
         max_length=255,
@@ -280,7 +285,11 @@ class Appointment(models.Model):
 
     @property
     def resolved_title(self) -> str:
-        return self.override_title.strip() or self.title.strip()
+        if self.override_title.strip():
+            return self.override_title.strip()
+        if self.profile and self.profile.override_title.strip():
+            return self.profile.override_title.strip()
+        return self.title.strip()
 
     @property
     def resolved_all_day(self) -> bool:

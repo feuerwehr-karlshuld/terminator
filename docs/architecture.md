@@ -51,6 +51,7 @@ erDiagram
     EVENT_PROFILE {
         int id PK
         string name
+        string override_title
         string subtitle
         string location "optional default short address"
         text text

@@ -206,12 +206,14 @@ class ServiceAndViewTests(TestCase):
     def test_appointment_detail_prefills_fields_from_loaded_profile(self):
         from syncer.forms import AppointmentEditForm
 
+        self.profile.override_title = "Profile Title"
         self.profile.subtitle = "Profile Sub"
         self.profile.location = "Profile Loc"
         self.profile.text = "<p>Profile Text</p>"
         self.profile.save()
 
         form = AppointmentEditForm(instance=self.appt)
+        self.assertEqual(form.initial["override_title"], "Profile Title")
         self.assertEqual(form.initial["override_subtitle"], "Profile Sub")
         self.assertEqual(form.initial["override_location"], "Profile Loc")
         self.assertEqual(form.initial["override_text"], "<p>Profile Text</p>")
@@ -243,6 +245,101 @@ class ServiceAndViewTests(TestCase):
             build_payload(self.appt, TargetChoice.JSON_API).json_api_preview()["location"],
             "Schulungsraum",
         )
+
+    def test_override_title_resolution_and_profile_actions(self):
+        from syncer.hashing import build_payload
+
+        self.client.force_login(self.user)
+        self.profile.override_title = "Profile Override Title"
+        self.profile.save()
+        self.appt.title = "Google Title"
+        self.appt.save()
+
+        # Profile override_title overrides Google title when appointment override_title is blank
+        self.assertEqual(self.appt.resolved_title, "Profile Override Title")
+        self.assertEqual(
+            build_payload(self.appt, TargetChoice.DJANGO_CMS).django_cms_preview()["titel"],
+            "Profile Override Title",
+        )
+        self.assertEqual(
+            build_payload(self.appt, TargetChoice.JSON_API).json_api_preview()["title"],
+            "Profile Override Title",
+        )
+
+        # Appointment override_title overrides both
+        self.appt.override_title = "Single Override Title"
+        self.appt.save()
+        self.assertEqual(self.appt.resolved_title, "Single Override Title")
+
+        # GET appointment_detail exposes override_title in profiles_data
+        url = reverse("appointment_detail", args=[self.appt.pk])
+        resp = self.client.get(url)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(
+            resp.context["profiles_data"][str(self.profile.pk)]["override_title"],
+            "Profile Override Title",
+        )
+
+        # save_settings clears redundant override_title matching profile.override_title
+        self.client.post(
+            url,
+            {
+                "action": "save_settings",
+                "profile": str(self.profile.pk),
+                "override_title": "Profile Override Title",
+                "override_start_time": "",
+                "override_end_time": "",
+                "override_location": "",
+                "override_subtitle": "",
+                "override_text": "",
+                "sync_enabled": "on",
+            },
+        )
+        self.appt.refresh_from_db()
+        self.assertEqual(self.appt.override_title, "")
+        self.assertEqual(self.appt.resolved_title, "Profile Override Title")
+
+        # save_as_new_profile copies override_title to new profile and clears it on appointment
+        self.client.post(
+            url,
+            {
+                "action": "save_as_new_profile",
+                "new_profile_name": "Titled Profile",
+                "profile": "",
+                "override_title": "Custom New Title",
+                "override_start_time": "",
+                "override_end_time": "",
+                "override_location": "",
+                "override_subtitle": "",
+                "override_text": "",
+                "sync_enabled": "on",
+            },
+        )
+        self.appt.refresh_from_db()
+        self.assertEqual(self.appt.profile.name, "Titled Profile")
+        self.assertEqual(self.appt.profile.override_title, "Custom New Title")
+        self.assertEqual(self.appt.override_title, "")
+        self.assertEqual(self.appt.resolved_title, "Custom New Title")
+
+        # update_profile updates override_title on profile and clears it on appointment
+        self.client.post(
+            url,
+            {
+                "action": "update_profile",
+                "profile": str(self.appt.profile.pk),
+                "override_title": "Updated Profile Title",
+                "override_start_time": "",
+                "override_end_time": "",
+                "override_location": "",
+                "override_subtitle": "",
+                "override_text": "",
+                "sync_enabled": "on",
+            },
+        )
+        self.appt.refresh_from_db()
+        self.appt.profile.refresh_from_db()
+        self.assertEqual(self.appt.profile.override_title, "Updated Profile Title")
+        self.assertEqual(self.appt.override_title, "")
 
     def test_save_as_new_profile_and_update_loaded_profile_from_appointment_detail(self):
         self.client.force_login(self.user)

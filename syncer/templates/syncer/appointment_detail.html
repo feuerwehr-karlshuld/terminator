@@ -194,6 +194,7 @@
     const profileSelect = document.getElementById("id_profile");
     if (!dataEl || !profileSelect) return;
     const profiles = JSON.parse(dataEl.textContent);
+    const titleEl = document.getElementById("id_override_title");
     const subtitleEl = document.getElementById("id_override_subtitle");
     const locationEl = document.getElementById("id_override_location");
     const textEl = document.getElementById("id_override_text");
@@ -205,6 +206,7 @@
 
     profileSelect.addEventListener("change", function() {
       const prof = profiles[this.value] || {
+        override_title: "",
         subtitle: "",
         location: "",
         text: "",
@@ -214,6 +216,7 @@
         heimat_info_target: "",
         heimat_info_push: null
       };
+      if (titleEl) titleEl.value = prof.override_title || "";
       if (subtitleEl) subtitleEl.value = prof.subtitle || "";
       if (locationEl) locationEl.value = prof.location || "";
       if (imgUrlEl) imgUrlEl.value = prof.image_url || "";

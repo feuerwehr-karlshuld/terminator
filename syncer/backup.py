@@ -18,7 +18,7 @@ from .services import propagate_profile_drift
 MIN_EXPORT_SCHEMA_VERSION = 1
 EXPORT_SCHEMA_VERSION = 1
 # Keep this in sync with the latest migration in syncer/migrations/ (enforced by tests).
-VERIFIED_DJANGO_MIGRATION = "0006_appointment_source"
+VERIFIED_DJANGO_MIGRATION = "0007_eventprofile_override_title"
 
 # Sequential JSON backup upgraders: version N -> version N+1.
 # When a future Django migration renames, splits, or transforms exported fields,
@@ -82,6 +82,7 @@ def export_database_json() -> dict[str, Any]:
         profiles_data.append(
             {
                 "name": p.name,
+                "override_title": p.override_title,
                 "subtitle": p.subtitle,
                 "location": p.location,
                 "text": p.text,
@@ -230,6 +231,7 @@ def _profile_fields_from_dict(item: dict[str, Any]) -> dict[str, Any]:
         raise BackupImportError("Found a profile entry without a name.")
     return {
         "name": name[:120],
+        "override_title": (item.get("override_title") or "")[:255],
         "subtitle": (item.get("subtitle") or "")[:255],
         "location": (item.get("location") or "")[:255],
         "text": item.get("text") or "",

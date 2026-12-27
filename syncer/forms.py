@@ -36,6 +36,7 @@ class EventProfileForm(forms.ModelForm):
         model = EventProfile
         fields = [
             "name",
+            "override_title",
             "subtitle",
             "location",
             "text",
@@ -56,6 +57,11 @@ class EventProfileForm(forms.ModelForm):
             "sync_enabled": "Uncheck to mark as 'Don't sync' (ignored by all syncs until re-enabled).",
         }
         widgets = {
+            "override_title": forms.TextInput(
+                attrs={
+                    "placeholder": "Leave blank to use Google Calendar title",
+                }
+            ),
             "subtitle": forms.TextInput(
                 attrs={
                     "placeholder": "Headline / brief description",
@@ -211,6 +217,8 @@ class AppointmentEditForm(forms.ModelForm):
             and self.instance.pk
             and self.instance.profile
         ):
+            if not self.instance.override_title.strip():
+                self.initial["override_title"] = self.instance.profile.override_title
             if not self.instance.override_subtitle.strip():
                 self.initial["override_subtitle"] = self.instance.profile.subtitle
             if not self.instance.override_location.strip():
